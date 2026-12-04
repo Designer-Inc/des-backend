@@ -102,6 +102,8 @@ const CUSTOM_CITY = /^custom:\S.{0,79}$/u;
 /** Any branch or locker by its number, valid in every city. */
 const NUMBERED_POINT = /^(branch|parcel_locker):([1-9]\d{0,4})$/;
 export const COURIER_WAREHOUSE_ID = "courier";
+/** Branch ids used by des-docs seed orders (`wh-1`), read as a numbered branch. */
+const SEED_BRANCH = /^wh-([1-9]\d{0,4})$/;
 
 export function isKnownCity(cityId: string): boolean {
   return DELIVERY_CITIES.some((city) => city.id === cityId);
@@ -135,6 +137,10 @@ export function resolveDelivery(cityId: string, warehouseId: string): ResolvedDe
   const numbered = NUMBERED_POINT.exec(warehouseId);
   if (numbered) {
     return { method: methodById(numbered[1] as DeliveryMethodId), warehouse: null };
+  }
+
+  if (SEED_BRANCH.test(warehouseId)) {
+    return { method: methodById("branch"), warehouse: null };
   }
 
   const warehouse = DELIVERY_WAREHOUSES.find(

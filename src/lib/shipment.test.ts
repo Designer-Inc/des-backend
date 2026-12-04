@@ -59,3 +59,16 @@ describe("demo waybill for typed addresses", () => {
     expect(shipment?.raw).toMatchObject({ deliveryMethod: "courier", warehouseName: null });
   });
 });
+
+describe("demo waybill for seed orders", () => {
+  it("accepts the wh-N branch id used by the des-docs seed", () => {
+    const shipment = createDemoShipment("D-0001", { ...input, warehouseId: "wh-1" });
+
+    expect(shipment?.trackingNumber).toBe("DEMO-D-0001");
+    expect(shipment?.raw).toMatchObject({ deliveryMethod: "branch" });
+  });
+
+  it("still rejects an unknown id", () => {
+    expect(createDemoShipment("D-0001", { ...input, warehouseId: "wh-0" })).toBeNull();
+  });
+});

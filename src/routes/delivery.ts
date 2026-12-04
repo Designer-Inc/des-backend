@@ -4,6 +4,7 @@ import type { AppEnv } from "../env";
 import { AppError } from "../lib/errors";
 import {
   DELIVERY_CITIES,
+  DELIVERY_METHODS,
   DELIVERY_WAREHOUSES,
   deliveryQuote
 } from "../lib/delivery";
@@ -36,6 +37,11 @@ const quoteSchema = z.object({
 });
 
 export const delivery = new Hono<AppEnv>();
+
+delivery.get("/delivery/methods", (c) => {
+  c.header("Cache-Control", "public, max-age=86400");
+  return c.json({ items: DELIVERY_METHODS.map((method) => ({ ...method, currency: "UAH" })) });
+});
 
 delivery.get("/delivery/cities", (c) => {
   c.header("Cache-Control", "public, max-age=86400");
@@ -82,8 +88,8 @@ delivery.post("/delivery/quote", async (c) => {
   const quote = deliveryQuote(body.cityId, body.warehouseId);
 
   if (!quote) {
-    throw new AppError(422, "VALIDATION_ERROR", "Невідоме відділення доставки", [
-      { field: "warehouseId", message: "unknown warehouse for city" }
+    throw new AppError(422, "VALIDATION_ERROR", "Невідоме місто або пункт доставки", [
+      { field: "warehouseId", message: "unknown delivery point for city" }
     ]);
   }
 

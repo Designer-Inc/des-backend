@@ -647,7 +647,7 @@ admin.post("/admin/orders/:orderId/shipment", async (c) => {
 
     const created = createDemoShipment(order.order_number, body);
     if (!created) {
-      throw new AppError(422, "VALIDATION_ERROR", "Відділення не знайдено", [
+      throw new AppError(422, "VALIDATION_ERROR", "Місто або пункт доставки не знайдено", [
         { field: "warehouseId", message: "unknown warehouse for this city" }
       ]);
     }

@@ -46,3 +46,16 @@ describe("demo shipment", () => {
     });
   });
 });
+
+describe("demo waybill for typed addresses", () => {
+  it("issues a waybill for courier delivery to a typed city", () => {
+    const shipment = createDemoShipment("D-2", {
+      ...input,
+      cityId: "custom:Бровари",
+      warehouseId: "courier"
+    });
+
+    expect(shipment?.trackingNumber).toBe("DEMO-D-2");
+    expect(shipment?.raw).toMatchObject({ deliveryMethod: "courier", warehouseName: null });
+  });
+});

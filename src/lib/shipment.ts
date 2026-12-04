@@ -1,4 +1,4 @@
-import { DELIVERY_WAREHOUSES } from "./delivery";
+import { resolveDelivery } from "./delivery";
 
 export interface ShipmentRow {
   id: string;
@@ -30,16 +30,14 @@ export interface ShipmentInput {
  * `DEMO-{orderNumber}`, so it is unique per order and easy to spot in tests.
  *
  * shortcut: Nova Poshta InternetDocument.save is not called until a test API
- * key exists; returns null when the warehouse is not in the demo directory.
+ * key exists; returns null when the city or delivery point is not valid.
  */
 export function createDemoShipment(
   orderNumber: string,
   input: ShipmentInput
 ): CreatedShipment | null {
-  const warehouse = DELIVERY_WAREHOUSES.find(
-    (item) => item.id === input.warehouseId && item.cityId === input.cityId
-  );
-  if (!warehouse) return null;
+  const delivery = resolveDelivery(input.cityId, input.warehouseId);
+  if (!delivery) return null;
 
   return {
     trackingNumber: `DEMO-${orderNumber}`,
@@ -49,7 +47,8 @@ export function createDemoShipment(
       recipientPhone: input.recipientPhone,
       cityId: input.cityId,
       warehouseId: input.warehouseId,
-      warehouseName: warehouse.name,
+      warehouseName: delivery.warehouse?.name ?? null,
+      deliveryMethod: delivery.method.id,
       payerType: input.payerType,
       description: input.description ?? null
     }

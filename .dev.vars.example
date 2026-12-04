@@ -11,3 +11,5 @@ DEMO_MODE=true
 
 # Optional: enables real LiqPay webhook signature verification.
 LIQPAY_PRIVATE_KEY=replace-with-sandbox-private-key
+
+AUTH_EMAIL_MODE=stub

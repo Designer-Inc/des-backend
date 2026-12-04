@@ -84,18 +84,34 @@ auth.post("/auth/register", async (c) => {
   const body = await parseJson(c, registerSchema);
   const anon = anonClient(c.env);
 
-  const { data, error } = await anon.auth.signUp({
-    email: body.email,
-    password: body.password,
-    options: {
-      data: {
-        full_name: body.fullName,
-        phone: body.phone ?? null,
-        locale: body.locale ?? "uk"
-      },
-      emailRedirectTo: `${c.env.APP_ORIGIN}/login`
-    }
-  });
+  const admin = adminClient(c.env);
+  const stubEmail = c.env.AUTH_EMAIL_MODE === "stub";
+
+  // shortcut: demo mode confirms accounts without an email round-trip; replace
+  // with the real Supabase email flow when a mail provider is configured.
+  const { data, error } = stubEmail
+    ? await admin.auth.admin.createUser({
+        email: body.email,
+        password: body.password,
+        email_confirm: true,
+        user_metadata: {
+          full_name: body.fullName,
+          phone: body.phone ?? null,
+          locale: body.locale ?? "uk"
+        }
+      })
+    : await anon.auth.signUp({
+        email: body.email,
+        password: body.password,
+        options: {
+          data: {
+            full_name: body.fullName,
+            phone: body.phone ?? null,
+            locale: body.locale ?? "uk"
+          },
+          emailRedirectTo: `${c.env.APP_ORIGIN}/login`
+        }
+      });
 
   if (error) {
     const message = error.message.toLowerCase();
@@ -115,8 +131,8 @@ auth.post("/auth/register", async (c) => {
   if (!data.user) {
     throw new AppError(422, "VALIDATION_ERROR", "Registration failed");
   }
+  const session = "session" in data ? data.session : null;
 
-  const admin = adminClient(c.env);
   const { error: consentError } = await admin.from("legal_acceptances").insert([
     {
       user_id: data.user.id,
@@ -142,9 +158,9 @@ auth.post("/auth/register", async (c) => {
   return c.json(
     {
       user: profile,
-      requiresEmailConfirmation: !data.session,
-      accessToken: data.session?.access_token ?? null,
-      expiresIn: data.session?.expires_in ?? null,
+      requiresEmailConfirmation: stubEmail ? false : !session,
+      accessToken: stubEmail ? null : (session?.access_token ?? null),
+      expiresIn: stubEmail ? null : (session?.expires_in ?? null),
       permissions: profile.permissions
     },
     201

@@ -10,6 +10,7 @@ export interface Env {
   COOKIE_PATH?: string;
   DEMO_MODE?: string;
   APP_ENV?: string;
+  LIQPAY_PRIVATE_KEY?: string;
 }
 
 export type AppEnv = {

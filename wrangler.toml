@@ -14,3 +14,5 @@ PUBLIC_ASSETS_BASE_URL = "https://designer.r0ma.top/assets"
 COOKIE_SECURE = "true"
 COOKIE_PATH = "/"
 DEMO_MODE = "false"
+# Demo product: confirm accounts without a third-party email round-trip.
+AUTH_EMAIL_MODE = "stub"

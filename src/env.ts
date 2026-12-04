@@ -11,6 +11,7 @@ export interface Env {
   DEMO_MODE?: string;
   APP_ENV?: string;
   LIQPAY_PRIVATE_KEY?: string;
+  AUTH_EMAIL_MODE?: "real" | "stub";
 }
 
 export type AppEnv = {

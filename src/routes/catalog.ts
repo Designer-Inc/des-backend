@@ -230,6 +230,38 @@ catalog.get("/products", async (c) => {
   });
 });
 
+catalog.get("/search", async (c) => {
+  const q = c.req.query("q")?.trim() ?? "";
+  const limitParam = Number(c.req.query("limit") ?? "8");
+  const limit = Number.isInteger(limitParam) ? Math.min(20, Math.max(1, limitParam)) : 8;
+
+  if (q.length < 1 || q.length > 100) {
+    throw new AppError(422, "VALIDATION_ERROR", "Search query must be 1...100 characters");
+  }
+
+  const escaped = q.replace(/[\\%_,()]/g, "\\$&");
+  const { data, error, count } = await adminClient(c.env)
+    .from("products")
+    .select(productSummarySelect, { count: "exact" })
+    .eq("is_active", true)
+    .or(`name.ilike.%${escaped}%,description.ilike.%${escaped}%`)
+    .order("name", { ascending: true })
+    .range(0, limit - 1);
+
+  if (error) {
+    console.error("Failed to search catalog", error);
+    throw new AppError(500, "INTERNAL_ERROR", "Failed to search catalog");
+  }
+
+  return c.json({
+    query: q,
+    products: ((data ?? []) as unknown as ProductRow[]).map(mapProductSummary),
+    designs: [],
+    totalProducts: count ?? 0,
+    totalDesigns: 0
+  });
+});
+
 catalog.get("/products/:productId", async (c) => {
   const productId = z.guid().safeParse(c.req.param("productId"));
   if (!productId.success) {

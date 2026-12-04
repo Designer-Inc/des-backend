@@ -98,8 +98,16 @@ auth.post("/auth/register", async (c) => {
   });
 
   if (error) {
-    if (error.message.toLowerCase().includes("already")) {
+    const message = error.message.toLowerCase();
+    if (message.includes("already")) {
       throw new AppError(409, "CONFLICT", "Email is already registered");
+    }
+    if (message.includes("rate limit")) {
+      throw new AppError(
+        429,
+        "RATE_LIMITED",
+        "Забагато спроб реєстрації. Спробуйте пізніше"
+      );
     }
     throw new AppError(422, "VALIDATION_ERROR", error.message);
   }
@@ -108,8 +116,28 @@ auth.post("/auth/register", async (c) => {
     throw new AppError(422, "VALIDATION_ERROR", "Registration failed");
   }
 
-  // TODO: insert legal_acceptances for termsVersion/privacyVersion.
-  const profile = await loadUserProfile(adminClient(c.env), data.user.id);
+  const admin = adminClient(c.env);
+  const { error: consentError } = await admin.from("legal_acceptances").insert([
+    {
+      user_id: data.user.id,
+      consent_type: "terms",
+      document_version: body.termsVersion,
+      context_type: "registration"
+    },
+    {
+      user_id: data.user.id,
+      consent_type: "privacy",
+      document_version: body.privacyVersion,
+      context_type: "registration"
+    }
+  ]);
+  if (consentError) {
+    // The account already exists in auth; do not roll it back on an audit-write
+    // failure, but keep the error visible in Worker logs.
+    console.error("Failed to store registration consents", consentError);
+  }
+
+  const profile = await loadUserProfile(admin, data.user.id);
 
   return c.json(
     {

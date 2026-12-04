@@ -5,6 +5,7 @@ import { cart } from "./cart";
 import { catalog } from "./catalog";
 import { config } from "./config";
 import { health } from "./health";
+import { orders } from "./orders";
 
 export const routes = new Hono<AppEnv>();
 
@@ -13,3 +14,4 @@ routes.route("/", config);
 routes.route("/", auth);
 routes.route("/", catalog);
 routes.route("/", cart);
+routes.route("/", orders);

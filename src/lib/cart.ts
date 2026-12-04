@@ -63,6 +63,14 @@ export interface QuotedLine extends CartLineQuote {
   designVersionId: string | null;
   designAuthorId: string | null;
   needsSnapshot: boolean;
+  personalizationListId: string | null;
+  personalizationTextElementId: string | null;
+  snapshotSource: {
+    canvas: unknown;
+    printAreaId: string;
+    rightsConfirmedAt: string | null;
+    rightsDocumentVersion: string | null;
+  } | null;
 }
 
 export interface CartQuoteResult {
@@ -97,6 +105,8 @@ interface DesignRow {
   current_version_id: string | null;
   canvas: { objects?: CanvasImageObject[] };
   author_bonus_percent: number | string;
+  rights_confirmed_at: string | null;
+  rights_document_version: string | null;
 }
 
 interface PrintAreaRow {
@@ -274,7 +284,7 @@ export async function quoteCart(
       const { data: designData, error: designError } = await admin
         .from("designs")
         .select(
-          "id,author_id,status,base_product_id,print_area_id,current_version_id,canvas,author_bonus_percent"
+          "id,author_id,status,base_product_id,print_area_id,current_version_id,canvas,author_bonus_percent,rights_confirmed_at,rights_document_version"
         )
         .eq("id", item.designId)
         .maybeSingle();
@@ -353,7 +363,18 @@ export async function quoteCart(
       designVersionId:
         design?.status === "published" ? design.current_version_id : null,
       designAuthorId: design?.author_id ?? null,
-      needsSnapshot
+      needsSnapshot,
+      personalizationListId: item.personalizationListId ?? null,
+      personalizationTextElementId: item.personalizationTextElementId ?? null,
+      snapshotSource:
+        needsSnapshot && design
+          ? {
+              canvas: design.canvas,
+              printAreaId: design.print_area_id,
+              rightsConfirmedAt: design.rights_confirmed_at,
+              rightsDocumentVersion: design.rights_document_version
+            }
+          : null
     });
   }
 
@@ -377,7 +398,21 @@ export async function quoteCart(
   return {
     quote: {
       currency: "UAH",
-      lines: lines.map(({ productName: _name, variantName: _variant, ...line }) => line),
+      lines: lines.map((line) => ({
+        position: line.position,
+        productId: line.productId,
+        variantId: line.variantId,
+        designId: line.designId,
+        quantity: line.quantity,
+        unitPriceMinor: line.unitPriceMinor,
+        discountPercent: line.discountPercent,
+        lineSubtotalMinor: line.lineSubtotalMinor,
+        lineDiscountMinor: line.lineDiscountMinor,
+        lineTotalMinor: line.lineTotalMinor,
+        isSample: line.isSample,
+        stockAvailable: line.stockAvailable,
+        warnings: line.warnings
+      })),
       subtotalMinor,
       discountMinor,
       deliveryMinor,

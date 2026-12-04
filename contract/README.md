@@ -2,7 +2,7 @@
 
 Копії контракту з [des-docs](https://github.com/Designer-Inc/des-docs).
 
-Версія: `contract-v1.0.0`.
+Версія: `contract-v1.1.2`.
 
 Файли:
 
@@ -13,11 +13,11 @@
 Не редагуйте їх вручну. Зміна починається в `des-docs`, після чого запускається:
 
 ```bash
-scripts/sync-contract.sh contract-v1.0.1
+scripts/sync-contract.sh contract-v1.1.2
 ```
 
 Якщо `des-docs` лежить в іншому місці:
 
 ```bash
-DES_DOCS_PATH=/path/to/des-docs scripts/sync-contract.sh contract-v1.0.1
+DES_DOCS_PATH=/path/to/des-docs scripts/sync-contract.sh contract-v1.1.2
 ```

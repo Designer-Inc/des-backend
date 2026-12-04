@@ -27,6 +27,14 @@ const listQuery = z.object({
   q: z.string().trim().max(100).optional()
 });
 
+const markPaidSchema = z.object({
+  note: z.string().min(3).max(500),
+  paidAt: z
+    .string()
+    .refine((value) => !Number.isNaN(Date.parse(value)), "invalid date-time")
+    .nullish()
+});
+
 const statusSchema = z.object({
   status: z.enum([
     "pending_payment",
@@ -411,6 +419,62 @@ admin.get("/admin/orders", async (c) => {
 
 admin.get("/admin/orders/:orderId", async (c) => {
   return c.json(await loadAdminOrder(adminClient(c.env), c.req.param("orderId")));
+});
+
+admin.post("/admin/orders/:orderId/mark-paid", async (c) => {
+  const body = await parseJson(c, markPaidSchema);
+  const actor = c.get("user");
+  const adminDb = adminClient(c.env);
+  const orderId = c.req.param("orderId");
+
+  const { data, error } = await adminDb
+    .from("orders")
+    .select("id,status")
+    .eq("id", orderId)
+    .maybeSingle();
+
+  if (error) {
+    console.error("Failed to load order for mark-paid", error);
+    throw new AppError(500, "INTERNAL_ERROR", "Failed to mark order paid");
+  }
+  if (!data) {
+    throw new AppError(404, "NOT_FOUND", "Замовлення не знайдено");
+  }
+
+  const current = data as unknown as { id: string; status: string };
+  const { data: updated, error: updateError } = await adminDb
+    .from("orders")
+    .update({
+      status: "paid",
+      payment_status: "success",
+      paid_at: body.paidAt ?? new Date().toISOString()
+    })
+    .eq("id", orderId)
+    .eq("status", "pending_payment")
+    .select("id")
+    .maybeSingle();
+
+  if (updateError) {
+    console.error("Failed to mark order paid", updateError);
+    throw new AppError(500, "INTERNAL_ERROR", "Failed to mark order paid");
+  }
+  if (!updated) {
+    throw new AppError(
+      409,
+      "INVALID_STATUS_TRANSITION",
+      "Підтвердити оплату можна лише для замовлення без оплати"
+    );
+  }
+
+  await adminDb.from("order_status_history").insert({
+    order_id: orderId,
+    from_status: current.status,
+    to_status: "paid",
+    changed_by: actor.id,
+    note: body.note
+  });
+
+  return c.json(await loadAdminOrder(adminDb, orderId));
 });
 
 admin.patch("/admin/orders/:orderId/status", async (c) => {

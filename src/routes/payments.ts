@@ -1,0 +1,466 @@
+import { Hono } from "hono";
+import type { SupabaseClient } from "@supabase/supabase-js";
+import { z } from "zod";
+import type { AppEnv } from "../env";
+import { AppError } from "../lib/errors";
+import { runIdempotent } from "../lib/idempotency";
+import { createPayment } from "../lib/payment";
+import { adminClient } from "../lib/supabase";
+import { parseJson } from "../lib/validation";
+import { requireAuth } from "../middleware/auth";
+
+const paymentSchema = z
+  .object({ returnUrl: z.url().nullish() })
+  .default({});
+
+const devCompleteSchema = z.object({
+  status: z.enum(["success", "failed"])
+});
+
+const webhookSchema = z.object({
+  eventId: z.string().min(1).max(200),
+  paymentId: z.guid(),
+  status: z.enum(["success", "failed"]),
+  amountMinor: z.number().int().positive().optional()
+});
+
+interface PaymentRow {
+  id: string;
+  order_id: string;
+  provider: string;
+  method: string;
+  status: string;
+  amount_minor: number;
+  currency: string;
+  provider_payment_url: string | null;
+  failure_reason: string | null;
+  paid_at: string | null;
+  created_at: string;
+}
+
+interface OrderRow {
+  id: string;
+  order_number: string;
+  user_id: string;
+  status: string;
+  payment_method: string;
+  total_minor: number;
+  currency: string;
+}
+
+interface OrderItemRow {
+  id: string;
+  design_id: string | null;
+  design_version_id: string | null;
+  line_total_minor: number;
+  author_bonus_minor: number;
+}
+
+function mapPayment(row: PaymentRow) {
+  return {
+    id: row.id,
+    orderId: row.order_id,
+    provider: row.provider,
+    method: row.method,
+    status: row.status,
+    amountMinor: row.amount_minor,
+    currency: row.currency,
+    paymentUrl: row.provider_payment_url,
+    failureReason: row.failure_reason,
+    paidAt: row.paid_at,
+    createdAt: row.created_at
+  };
+}
+
+async function loadPayment(
+  admin: SupabaseClient,
+  paymentId: string
+): Promise<PaymentRow> {
+  const { data, error } = await admin
+    .from("payments")
+    .select("*")
+    .eq("id", paymentId)
+    .maybeSingle();
+
+  if (error) {
+    console.error("Failed to load payment", error);
+    throw new AppError(500, "INTERNAL_ERROR", "Failed to load payment");
+  }
+  if (!data) {
+    throw new AppError(404, "NOT_FOUND", "Платіж не знайдено");
+  }
+  return data as unknown as PaymentRow;
+}
+
+async function rootAuthorId(
+  admin: SupabaseClient,
+  designId: string
+): Promise<string | null> {
+  let current: string | null = designId;
+  let author: string | null = null;
+
+  for (let step = 0; step < 50 && current; step += 1) {
+    const { data, error } = await admin
+      .from("designs")
+      .select("author_id,forked_from_id")
+      .eq("id", current)
+      .maybeSingle();
+    if (error) {
+      console.error("Failed to resolve design root", error);
+      return author;
+    }
+    if (!data) return author;
+
+    const row = data as unknown as {
+      author_id: string;
+      forked_from_id: string | null;
+    };
+    author = row.author_id;
+    current = row.forked_from_id;
+  }
+
+  return author;
+}
+
+async function applyPaidOrder(
+  admin: SupabaseClient,
+  order: OrderRow,
+  payment: PaymentRow
+): Promise<void> {
+  const { data: itemData, error: itemError } = await admin
+    .from("order_items")
+    .select("id,design_id,design_version_id,line_total_minor,author_bonus_minor")
+    .eq("order_id", order.id);
+
+  if (itemError) {
+    console.error("Failed to load paid order items", itemError);
+    throw new AppError(500, "INTERNAL_ERROR", "Failed to settle payment");
+  }
+  const items = (itemData ?? []) as unknown as OrderItemRow[];
+
+  const versionIds = items
+    .map((item) => item.design_version_id)
+    .filter((id): id is string => Boolean(id));
+
+  let allPublished = true;
+  if (versionIds.length > 0) {
+    const { data: versions, error: versionError } = await admin
+      .from("design_versions")
+      .select("id,status")
+      .in("id", versionIds);
+    if (versionError) {
+      console.error("Failed to load design versions", versionError);
+      throw new AppError(500, "INTERNAL_ERROR", "Failed to settle payment");
+    }
+    allPublished = ((versions ?? []) as Array<{ status: string }>).every(
+      (version) => version.status === "published"
+    );
+  }
+
+  const nextStatus = allPublished ? "in_production" : "on_moderation";
+  const { data: updated, error: orderError } = await admin
+    .from("orders")
+    .update({ status: nextStatus })
+    .eq("id", order.id)
+    .eq("status", "paid")
+    .select("id")
+    .maybeSingle();
+
+  if (orderError) {
+    console.error("Failed to move paid order", orderError);
+    throw new AppError(500, "INTERNAL_ERROR", "Failed to settle payment");
+  }
+
+  if (updated) {
+    await admin.from("order_status_history").insert({
+      order_id: order.id,
+      from_status: "paid",
+      to_status: nextStatus,
+      note: "Оплату підтверджено"
+    });
+  }
+
+  for (const item of items) {
+    if (!item.design_id || item.author_bonus_minor <= 0) continue;
+    const authorId = await rootAuthorId(admin, item.design_id);
+    if (!authorId || authorId === order.user_id) continue;
+
+    const percent =
+      item.line_total_minor > 0
+        ? Math.round((item.author_bonus_minor * 10000) / item.line_total_minor) / 100
+        : 0;
+    const { error: bonusError } = await admin.from("author_bonuses").insert({
+      order_item_id: item.id,
+      author_id: authorId,
+      design_id: item.design_id,
+      amount_minor: item.author_bonus_minor,
+      percent,
+      status: "accrued"
+    });
+    if (bonusError && bonusError.code !== "23505") {
+      console.error("Failed to accrue author bonus", bonusError);
+    }
+  }
+
+  const designIds = [
+    ...new Set(items.map((item) => item.design_id).filter(Boolean))
+  ] as string[];
+  for (const designId of designIds) {
+    const { error } = await admin.rpc("increment_design_order_count", {
+      p_design_id: designId
+    });
+    if (error) console.error("Failed to increment design order count", error);
+  }
+
+  if (nextStatus === "in_production") {
+    const { error: jobError } = await admin.from("print_jobs").insert({
+      order_id: order.id,
+      status: "queued"
+    });
+    if (jobError && jobError.code !== "23505") {
+      console.error("Failed to queue print job", jobError);
+    }
+  }
+
+  await admin.from("notifications").insert({
+    user_id: order.user_id,
+    type: "payment",
+    title: "Оплату отримано",
+    body: `Замовлення ${order.order_number} оплачено`,
+    data: { orderId: order.id, paymentId: payment.id }
+  });
+}
+
+async function settlePayment(
+  admin: SupabaseClient,
+  paymentId: string,
+  status: "success" | "failed",
+  amountMinor?: number
+): Promise<void> {
+  const payment = await loadPayment(admin, paymentId);
+
+  if (status === "success" && amountMinor !== undefined) {
+    if (amountMinor !== payment.amount_minor) {
+      throw new AppError(
+        422,
+        "PAYMENT_FAILED",
+        "Сума платежу не збігається з сумою замовлення"
+      );
+    }
+  }
+
+  if (status === "success" && payment.status === "success") return;
+  if (status === "failed" && payment.status === "failed") return;
+  if (status === "failed" && payment.status === "success") {
+    throw new AppError(409, "INVALID_STATUS_TRANSITION", "Платіж уже успішний");
+  }
+
+  const { data: orderData, error: orderError } = await admin
+    .from("orders")
+    .select("id,order_number,user_id,status,payment_method,total_minor,currency")
+    .eq("id", payment.order_id)
+    .maybeSingle();
+
+  if (orderError || !orderData) {
+    console.error("Failed to load payment order", orderError);
+    throw new AppError(500, "INTERNAL_ERROR", "Failed to settle payment");
+  }
+  const order = orderData as unknown as OrderRow;
+
+  const now = new Date().toISOString();
+  const { error: updateError } = await admin
+    .from("payments")
+    .update(
+      status === "success"
+        ? { status: "success", paid_at: now, failure_reason: null }
+        : { status: "failed", failure_reason: "Відхилено на demo-сторінці" }
+    )
+    .eq("id", payment.id);
+
+  if (updateError) {
+    console.error("Failed to update payment", updateError);
+    throw new AppError(500, "INTERNAL_ERROR", "Failed to settle payment");
+  }
+
+  if (status === "success") {
+    await applyPaidOrder(admin, order, payment);
+  }
+}
+
+export const payments = new Hono<AppEnv>();
+
+payments.use("/orders/*", requireAuth);
+
+payments.post("/orders/:orderId/payment", async (c) => {
+  const user = c.get("user");
+  const admin = adminClient(c.env);
+  const orderId = c.req.param("orderId");
+  const raw = await c.req.text();
+  let body: unknown = {};
+  if (raw.trim()) {
+    try {
+      body = JSON.parse(raw);
+    } catch {
+      throw new AppError(400, "VALIDATION_ERROR", "Request body must be valid JSON");
+    }
+  }
+  const parsed = paymentSchema.safeParse(body);
+  if (!parsed.success) {
+    throw new AppError(422, "VALIDATION_ERROR", "Invalid payment request");
+  }
+
+  return runIdempotent(c, "POST /orders/{id}/payment", parsed.data, async () => {
+    const { data: orderData, error: orderError } = await admin
+      .from("orders")
+      .select("id,status,payment_method,total_minor,currency")
+      .eq("id", orderId)
+      .eq("user_id", user.id)
+      .maybeSingle();
+
+    if (orderError) {
+      console.error("Failed to load order for payment", orderError);
+      throw new AppError(500, "INTERNAL_ERROR", "Failed to create payment");
+    }
+    if (!orderData) {
+      throw new AppError(404, "NOT_FOUND", "Замовлення не знайдено");
+    }
+    const order = orderData as unknown as {
+      id: string;
+      status: string;
+      payment_method: string;
+      total_minor: number;
+      currency: string;
+    };
+
+    if (order.status !== "pending_payment") {
+      throw new AppError(
+        409,
+        "INVALID_STATUS_TRANSITION",
+        "Оплатити можна лише замовлення без оплати"
+      );
+    }
+    if (order.payment_method !== "card") {
+      throw new AppError(
+        422,
+        "VALIDATION_ERROR",
+        "Для банківського переказу використовуйте рахунок"
+      );
+    }
+
+    const { data: existingData, error: existingError } = await admin
+      .from("payments")
+      .select("*")
+      .eq("order_id", order.id)
+      .order("created_at", { ascending: false })
+      .limit(1)
+      .maybeSingle();
+
+    if (existingError) {
+      console.error("Failed to load existing payment", existingError);
+      throw new AppError(500, "INTERNAL_ERROR", "Failed to create payment");
+    }
+
+    const existing = existingData as unknown as PaymentRow | null;
+    if (existing?.status === "success") {
+      throw new AppError(409, "INVALID_STATUS_TRANSITION", "Замовлення вже оплачене");
+    }
+    if (existing?.status === "pending" || existing?.status === "failed") {
+      const { data, error } = await admin
+        .from("payments")
+        .update({ status: "pending", failure_reason: null, paid_at: null })
+        .eq("id", existing.id)
+        .select("*")
+        .single();
+      if (error || !data) {
+        console.error("Failed to reset payment", error);
+        throw new AppError(500, "INTERNAL_ERROR", "Failed to create payment");
+      }
+      return { status: 201 as const, body: mapPayment(data as unknown as PaymentRow) };
+    }
+
+    const created = createPayment(c.env);
+    const { data, error } = await admin
+      .from("payments")
+      .insert({
+        id: created.paymentId,
+        order_id: order.id,
+        provider: "liqpay",
+        method: "card",
+        status: "pending",
+        amount_minor: order.total_minor,
+        currency: order.currency,
+        provider_transaction_id: `stub-${created.paymentId}`,
+        provider_payment_url: created.paymentUrl
+      })
+      .select("*")
+      .single();
+
+    if (error || !data) {
+      console.error("Failed to create payment", error);
+      throw new AppError(500, "INTERNAL_ERROR", "Failed to create payment");
+    }
+
+    return { status: 201 as const, body: mapPayment(data as unknown as PaymentRow) };
+  });
+});
+
+payments.post("/dev/payments/:paymentId/complete", async (c) => {
+  if (c.env.DEMO_MODE !== "true") {
+    throw new AppError(404, "NOT_FOUND", "Not found");
+  }
+  const body = await parseJson(c, devCompleteSchema);
+  await settlePayment(adminClient(c.env), c.req.param("paymentId"), body.status);
+  return c.json({ ok: true });
+});
+
+payments.post("/webhooks/payments/:provider", async (c) => {
+  const provider = c.req.param("provider");
+  if (provider !== "liqpay" && provider !== "wayforpay") {
+    throw new AppError(404, "NOT_FOUND", "Unknown payment provider");
+  }
+  if (c.env.DEMO_MODE !== "true") {
+    // shortcut: real LiqPay data/signature verification is not wired yet;
+    // reject unsigned webhooks until the sandbox adapter exists.
+    throw new AppError(401, "UNAUTHORIZED", "Webhook signature verification is not configured");
+  }
+
+  const body = await parseJson(c, webhookSchema);
+  const admin = adminClient(c.env);
+  await loadPayment(admin, body.paymentId);
+
+  const { error: eventError } = await admin.from("payment_events").insert({
+    payment_id: body.paymentId,
+    provider,
+    event_id: body.eventId,
+    payload: body,
+    status: "received"
+  });
+
+  if (eventError) {
+    if (eventError.code === "23505") return c.json({ ok: true });
+    console.error("Failed to store payment event", eventError);
+    throw new AppError(500, "INTERNAL_ERROR", "Failed to process webhook");
+  }
+
+  try {
+    await settlePayment(admin, body.paymentId, body.status, body.amountMinor);
+    await admin
+      .from("payment_events")
+      .update({ status: "processed", processed_at: new Date().toISOString() })
+      .eq("provider", provider)
+      .eq("event_id", body.eventId);
+  } catch (error) {
+    await admin
+      .from("payment_events")
+      .update({
+        status: "failed",
+        error: error instanceof Error ? error.message : "unknown",
+        processed_at: new Date().toISOString()
+      })
+      .eq("provider", provider)
+      .eq("event_id", body.eventId);
+    throw error;
+  }
+
+  return c.json({ ok: true });
+});

@@ -14,6 +14,15 @@ describe("payment routes", () => {
     expect(response.status).toBe(401);
   });
 
+  it("requires auth to read a payment status", async () => {
+    const response = await app.request(
+      "/payments/00000000-0000-4000-8000-000000000000",
+      {},
+      env
+    );
+    expect(response.status).toBe(401);
+  });
+
   it("hides the demo completion endpoint outside DEMO_MODE", async () => {
     const response = await app.request(
       "/dev/payments/00000000-0000-4000-8000-000000000000/complete",

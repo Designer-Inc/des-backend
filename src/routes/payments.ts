@@ -405,6 +405,37 @@ payments.post("/orders/:orderId/payment", async (c) => {
   });
 });
 
+// Status for the return page after the hosted payment: the owner of the order
+// or an admin may read it; anyone else gets 404 so ids do not leak.
+payments.get("/payments/:paymentId", requireAuth, async (c) => {
+  const user = c.get("user");
+  const admin = adminClient(c.env);
+  const paymentId = c.req.param("paymentId");
+  if (!z.guid().safeParse(paymentId).success) {
+    throw new AppError(404, "NOT_FOUND", "Платіж не знайдено");
+  }
+
+  const payment = await loadPayment(admin, paymentId);
+  if (user.role !== "admin" && user.role !== "super_admin") {
+    const { data, error } = await admin
+      .from("orders")
+      .select("id")
+      .eq("id", payment.order_id)
+      .eq("user_id", user.id)
+      .maybeSingle();
+    if (error) {
+      console.error("Failed to check payment owner", error);
+      throw new AppError(500, "INTERNAL_ERROR", "Failed to load payment");
+    }
+    if (!data) {
+      throw new AppError(404, "NOT_FOUND", "Платіж не знайдено");
+    }
+  }
+
+  c.header("Cache-Control", "no-store");
+  return c.json(mapPayment(payment));
+});
+
 payments.post("/dev/payments/:paymentId/complete", async (c) => {
   if (c.env.DEMO_MODE !== "true") {
     throw new AppError(404, "NOT_FOUND", "Not found");

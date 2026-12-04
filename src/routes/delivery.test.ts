@@ -7,6 +7,7 @@ describe("delivery directory", () => {
     const body = (await response.json()) as { items: Array<{ id: string }> };
 
     expect(response.status).toBe(200);
+    expect(response.headers.get("cache-control")).toBe("public, max-age=86400");
     expect(body.items.map((city) => city.id)).toContain("city-kyiv");
   });
 

@@ -38,6 +38,7 @@ const quoteSchema = z.object({
 export const delivery = new Hono<AppEnv>();
 
 delivery.get("/delivery/cities", (c) => {
+  c.header("Cache-Control", "public, max-age=86400");
   const parsed = citiesQuery.safeParse(c.req.query());
   if (!parsed.success) {
     throw new AppError(422, "VALIDATION_ERROR", "Invalid city query");
@@ -56,6 +57,7 @@ delivery.get("/delivery/cities", (c) => {
 });
 
 delivery.get("/delivery/warehouses", (c) => {
+  c.header("Cache-Control", "public, max-age=86400");
   const parsed = warehousesQuery.safeParse(c.req.query());
   if (!parsed.success) {
     throw new AppError(422, "VALIDATION_ERROR", "Invalid warehouse query");

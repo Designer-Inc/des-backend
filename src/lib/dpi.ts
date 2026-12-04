@@ -28,7 +28,7 @@ export function canvasDpiWarnings(
   const warnings: DpiWarning[] = [];
 
   objects.forEach((object, index) => {
-    if (object.type !== "image" || !object.fileId) return;
+    if (String(object.type ?? "").toLowerCase() !== "image" || !object.fileId) return;
     const fileWidthPx = fileWidths.get(object.fileId);
     const widthPx = Number(object.width ?? 0) * Math.abs(Number(object.scaleX ?? 1));
     if (!fileWidthPx || !widthPx) return;

@@ -169,7 +169,7 @@ async function dpiWarningsForDesign(
 ): Promise<CartWarning[]> {
   const canvas = version?.canvas ?? design.canvas;
   const objects = Array.isArray(canvas?.objects) ? canvas.objects : [];
-  if (!objects.some((object) => object.type === "image")) return [];
+  if (!objects.some((object) => String(object.type ?? "").toLowerCase() === "image")) return [];
 
   const { data: areaData, error: areaError } = await admin
     .from("print_areas")

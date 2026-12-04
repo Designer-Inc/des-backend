@@ -8,3 +8,6 @@ PUBLIC_ASSETS_BASE_URL=http://localhost:5173/assets
 COOKIE_SECURE=false
 COOKIE_PATH=/
 DEMO_MODE=true
+
+# Optional: enables real LiqPay webhook signature verification.
+LIQPAY_PRIVATE_KEY=replace-with-sandbox-private-key

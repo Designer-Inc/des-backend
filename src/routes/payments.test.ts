@@ -27,6 +27,20 @@ describe("payment routes", () => {
     expect(response.status).toBe(404);
   });
 
+  it("rejects a LiqPay form webhook with a bad signature", async () => {
+    const response = await app.request(
+      "/webhooks/payments/liqpay",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({ data: "e30=", signature: "bad" })
+      },
+      { LIQPAY_PRIVATE_KEY: "sandbox" } as unknown as Env
+    );
+
+    expect(response.status).toBe(401);
+  });
+
   it("rejects an unknown provider", async () => {
     const response = await app.request(
       "/webhooks/payments/paypal",

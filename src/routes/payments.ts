@@ -4,6 +4,7 @@ import { z } from "zod";
 import type { AppEnv } from "../env";
 import { AppError } from "../lib/errors";
 import { runIdempotent } from "../lib/idempotency";
+import { decodeLiqPayData, liqpaySignature } from "../lib/liqpay";
 import { createPayment } from "../lib/payment";
 import { adminClient } from "../lib/supabase";
 import { parseJson } from "../lib/validation";
@@ -413,42 +414,36 @@ payments.post("/dev/payments/:paymentId/complete", async (c) => {
   return c.json({ ok: true });
 });
 
-payments.post("/webhooks/payments/:provider", async (c) => {
-  const provider = c.req.param("provider");
-  if (provider !== "liqpay" && provider !== "wayforpay") {
-    throw new AppError(404, "NOT_FOUND", "Unknown payment provider");
-  }
-  if (c.env.DEMO_MODE !== "true") {
-    // shortcut: real LiqPay data/signature verification is not wired yet;
-    // reject unsigned webhooks until the sandbox adapter exists.
-    throw new AppError(401, "UNAUTHORIZED", "Webhook signature verification is not configured");
-  }
-
-  const body = await parseJson(c, webhookSchema);
-  const admin = adminClient(c.env);
-  await loadPayment(admin, body.paymentId);
-
+async function processWebhook(
+  admin: SupabaseClient,
+  provider: string,
+  paymentId: string,
+  eventId: string,
+  payload: unknown,
+  status: "success" | "failed",
+  amountMinor?: number
+): Promise<Response> {
   const { error: eventError } = await admin.from("payment_events").insert({
-    payment_id: body.paymentId,
+    payment_id: paymentId,
     provider,
-    event_id: body.eventId,
-    payload: body,
+    event_id: eventId,
+    payload,
     status: "received"
   });
 
   if (eventError) {
-    if (eventError.code === "23505") return c.json({ ok: true });
+    if (eventError.code === "23505") return Response.json({ ok: true });
     console.error("Failed to store payment event", eventError);
     throw new AppError(500, "INTERNAL_ERROR", "Failed to process webhook");
   }
 
   try {
-    await settlePayment(admin, body.paymentId, body.status, body.amountMinor);
+    await settlePayment(admin, paymentId, status, amountMinor);
     await admin
       .from("payment_events")
       .update({ status: "processed", processed_at: new Date().toISOString() })
       .eq("provider", provider)
-      .eq("event_id", body.eventId);
+      .eq("event_id", eventId);
   } catch (error) {
     await admin
       .from("payment_events")
@@ -458,9 +453,98 @@ payments.post("/webhooks/payments/:provider", async (c) => {
         processed_at: new Date().toISOString()
       })
       .eq("provider", provider)
-      .eq("event_id", body.eventId);
+      .eq("event_id", eventId);
     throw error;
   }
 
-  return c.json({ ok: true });
+  return Response.json({ ok: true });
+}
+
+payments.post("/webhooks/payments/:provider", async (c) => {
+  const provider = c.req.param("provider");
+  if (provider !== "liqpay" && provider !== "wayforpay") {
+    throw new AppError(404, "NOT_FOUND", "Unknown payment provider");
+  }
+
+  const contentType = c.req.header("content-type") ?? "";
+  if (contentType.includes("application/x-www-form-urlencoded")) {
+    const form = await c.req.formData();
+    const data = String(form.get("data") ?? "");
+    const signature = String(form.get("signature") ?? "");
+    const privateKey = c.env.LIQPAY_PRIVATE_KEY;
+
+    if (!privateKey) {
+      throw new AppError(401, "UNAUTHORIZED", "LiqPay private key is not configured");
+    }
+    if (!data || !signature || (await liqpaySignature(data, privateKey)) !== signature) {
+      throw new AppError(401, "UNAUTHORIZED", "Invalid LiqPay signature");
+    }
+
+    let callback;
+    try {
+      callback = decodeLiqPayData(data);
+    } catch (error) {
+      throw new AppError(
+        400,
+        "VALIDATION_ERROR",
+        error instanceof Error ? error.message : "Invalid LiqPay payload"
+      );
+    }
+
+    const admin = adminClient(c.env);
+    const { data: orderData, error: orderError } = await admin
+      .from("orders")
+      .select("id")
+      .eq("order_number", callback.orderId)
+      .maybeSingle();
+
+    if (orderError) {
+      console.error("Failed to resolve LiqPay order", orderError);
+      throw new AppError(500, "INTERNAL_ERROR", "Failed to process webhook");
+    }
+    if (!orderData) {
+      throw new AppError(404, "NOT_FOUND", "Order not found");
+    }
+
+    const { data: paymentData, error: paymentError } = await admin
+      .from("payments")
+      .select("id")
+      .eq("order_id", (orderData as unknown as { id: string }).id)
+      .order("created_at", { ascending: false })
+      .limit(1)
+      .maybeSingle();
+
+    if (paymentError || !paymentData) {
+      console.error("Failed to resolve LiqPay payment", paymentError);
+      throw new AppError(404, "NOT_FOUND", "Payment not found");
+    }
+
+    return processWebhook(
+      admin,
+      provider,
+      (paymentData as unknown as { id: string }).id,
+      callback.eventId,
+      callback,
+      callback.status,
+      callback.amountMinor
+    );
+  }
+
+  if (c.env.DEMO_MODE !== "true") {
+    throw new AppError(401, "UNAUTHORIZED", "Webhook signature verification is not configured");
+  }
+
+  const body = await parseJson(c, webhookSchema);
+  const admin = adminClient(c.env);
+  await loadPayment(admin, body.paymentId);
+
+  return processWebhook(
+    admin,
+    provider,
+    body.paymentId,
+    body.eventId,
+    body,
+    body.status,
+    body.amountMinor
+  );
 });

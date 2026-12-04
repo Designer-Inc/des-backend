@@ -3,7 +3,9 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { z } from "zod";
 import type { AppEnv } from "../env";
 import { AppError } from "../lib/errors";
+import { runIdempotent } from "../lib/idempotency";
 import { canTransition } from "../lib/order-status";
+import { createDemoShipment, mapShipment, type ShipmentRow } from "../lib/shipment";
 import { adminClient } from "../lib/supabase";
 import { parseJson } from "../lib/validation";
 import { requireAuth, requireRole } from "../middleware/auth";
@@ -48,6 +50,15 @@ const statusSchema = z.object({
     "refunded"
   ]),
   note: z.string().min(3).max(500)
+});
+
+const shipmentSchema = z.object({
+  recipientName: z.string().trim().min(1).max(200),
+  recipientPhone: z.string().trim().min(3).max(30),
+  cityId: z.string().min(1).max(100),
+  warehouseId: z.string().min(1).max(100),
+  payerType: z.enum(["recipient", "sender"]).default("recipient"),
+  description: z.string().max(200).optional()
 });
 
 interface OrderRow {
@@ -543,4 +554,110 @@ admin.patch("/admin/orders/:orderId/status", async (c) => {
   });
 
   return c.json(await loadAdminOrder(adminDb, orderId));
+});
+
+// FR-44: a waybill is created for a ready_to_ship order; the order moves to
+// shipped and the buyer gets an in-app notification.
+admin.post("/admin/orders/:orderId/shipment", async (c) => {
+  const body = await parseJson(c, shipmentSchema);
+  const actor = c.get("user");
+  const adminDb = adminClient(c.env);
+  const orderId = c.req.param("orderId");
+
+  return runIdempotent(c, "POST /admin/orders/{id}/shipment", body, async () => {
+    const { data, error } = await adminDb
+      .from("orders")
+      .select("id,order_number,user_id,status")
+      .eq("id", orderId)
+      .maybeSingle();
+
+    if (error) {
+      console.error("Failed to load order for shipment", error);
+      throw new AppError(500, "INTERNAL_ERROR", "Failed to create shipment");
+    }
+    if (!data) {
+      throw new AppError(404, "NOT_FOUND", "Замовлення не знайдено");
+    }
+    const order = data as unknown as {
+      id: string;
+      order_number: string;
+      user_id: string;
+      status: string;
+    };
+
+    if (order.status !== "ready_to_ship") {
+      throw new AppError(
+        409,
+        "INVALID_STATUS_TRANSITION",
+        "ЕН створюється лише для замовлення, готового до відправлення"
+      );
+    }
+
+    const created = createDemoShipment(order.order_number, body);
+    if (!created) {
+      throw new AppError(422, "VALIDATION_ERROR", "Відділення не знайдено", [
+        { field: "warehouseId", message: "unknown warehouse for this city" }
+      ]);
+    }
+
+    const now = new Date().toISOString();
+    const { data: shipmentData, error: shipmentError } = await adminDb
+      .from("shipments")
+      .insert({
+        order_id: order.id,
+        provider: "nova_poshta",
+        tracking_number: created.trackingNumber,
+        status: "created",
+        shipped_at: now,
+        raw: created.raw
+      })
+      .select("*")
+      .single();
+
+    if (shipmentError?.code === "23505") {
+      throw new AppError(409, "CONFLICT", "Для замовлення вже створено ЕН");
+    }
+    if (shipmentError || !shipmentData) {
+      console.error("Failed to create shipment", shipmentError);
+      throw new AppError(500, "INTERNAL_ERROR", "Failed to create shipment");
+    }
+    const shipment = shipmentData as unknown as ShipmentRow;
+
+    const { data: moved, error: moveError } = await adminDb
+      .from("orders")
+      .update({ status: "shipped" })
+      .eq("id", order.id)
+      .eq("status", "ready_to_ship")
+      .select("id")
+      .maybeSingle();
+
+    if (moveError || !moved) {
+      // Another admin changed the order meanwhile; drop the waybill we made.
+      console.error("Failed to mark order shipped", moveError);
+      await adminDb.from("shipments").delete().eq("id", shipment.id);
+      throw new AppError(
+        409,
+        "INVALID_STATUS_TRANSITION",
+        "Статус замовлення змінився, спробуйте ще раз"
+      );
+    }
+
+    await adminDb.from("order_status_history").insert({
+      order_id: order.id,
+      from_status: "ready_to_ship",
+      to_status: "shipped",
+      changed_by: actor.id,
+      note: `ЕН ${shipment.tracking_number}`
+    });
+
+    await adminDb.from("notifications").insert({
+      user_id: order.user_id,
+      type: "order_status",
+      title: "Замовлення відправлено",
+      body: `Замовлення ${order.order_number} відправлено, ЕН ${shipment.tracking_number}`,
+      data: { orderId: order.id, trackingNumber: shipment.tracking_number }
+    });
+
+    return { status: 201 as const, body: mapShipment(shipment) };
+  });
 });

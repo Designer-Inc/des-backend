@@ -5,6 +5,7 @@ import { quoteCart, type CartItemInput, type QuotedLine } from "../lib/cart";
 import { AppError } from "../lib/errors";
 import { runIdempotent } from "../lib/idempotency";
 import { discountMinor } from "../lib/pricing";
+import { mapShipment, type ShipmentRow } from "../lib/shipment";
 import { adminClient } from "../lib/supabase";
 import type { PublicUser } from "../lib/types";
 import { parseJson } from "../lib/validation";
@@ -140,17 +141,6 @@ interface InvoiceRow {
   pdf_file_id: string | null;
 }
 
-interface ShipmentRow {
-  id: string;
-  order_id: string;
-  provider: string;
-  tracking_number: string;
-  status: string;
-  shipped_at: string | null;
-  delivered_at: string | null;
-  created_at: string;
-}
-
 interface HistoryRow {
   from_status: string | null;
   to_status: string;
@@ -201,19 +191,6 @@ function mapInvoice(row: InvoiceRow) {
     dueAt: row.due_at,
     paidAt: row.paid_at,
     pdfUrl: row.pdf_file_id ? `/api/files/${row.pdf_file_id}` : null
-  };
-}
-
-function mapShipment(row: ShipmentRow) {
-  return {
-    id: row.id,
-    orderId: row.order_id,
-    provider: row.provider,
-    trackingNumber: row.tracking_number,
-    status: row.status,
-    shippedAt: row.shipped_at,
-    deliveredAt: row.delivered_at,
-    createdAt: row.created_at
   };
 }
 
@@ -651,6 +628,41 @@ orders.get("/orders/:orderId", async (c) => {
   const user = c.get("user");
   const order = await loadOrder(adminClient(c.env), c.req.param("orderId"), user.id);
   return c.json(order);
+});
+
+orders.get("/orders/:orderId/shipment", async (c) => {
+  const user = c.get("user");
+  const admin = adminClient(c.env);
+  const orderId = c.req.param("orderId");
+
+  const { data: owned, error: ownerError } = await admin
+    .from("orders")
+    .select("id")
+    .eq("id", orderId)
+    .eq("user_id", user.id)
+    .maybeSingle();
+  if (ownerError) {
+    console.error("Failed to load order for shipment", ownerError);
+    throw new AppError(500, "INTERNAL_ERROR", "Failed to load shipment");
+  }
+  if (!owned) {
+    throw new AppError(404, "NOT_FOUND", "Замовлення не знайдено");
+  }
+
+  const { data, error } = await admin
+    .from("shipments")
+    .select("*")
+    .eq("order_id", orderId)
+    .maybeSingle();
+  if (error) {
+    console.error("Failed to load shipment", error);
+    throw new AppError(500, "INTERNAL_ERROR", "Failed to load shipment");
+  }
+  if (!data) {
+    throw new AppError(404, "NOT_FOUND", "Відправлення ще не створено");
+  }
+
+  return c.json(mapShipment(data as unknown as ShipmentRow));
 });
 
 orders.post("/orders/:orderId/cancel", async (c) => {

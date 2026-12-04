@@ -61,6 +61,11 @@ const shipmentSchema = z.object({
   description: z.string().max(200).optional()
 });
 
+const refundSchema = z.object({
+  reason: z.string().trim().min(3).max(500),
+  amountMinor: z.number().int().min(1).nullish()
+});
+
 interface OrderRow {
   id: string;
   order_number: string;
@@ -371,6 +376,57 @@ async function releaseOrderStock(admin: SupabaseClient, orderId: string) {
   }
 }
 
+/**
+ * Side effects of a refund (PRODUCT_SPEC 5.4) once the order is already
+ * `refunded`: payment, author bonuses, design counters and stock.
+ *
+ * shortcut: the demo provider has no money to return, so the refund is a local
+ * status change; the LiqPay `refund` call belongs here with sandbox keys.
+ */
+async function applyRefund(admin: SupabaseClient, orderId: string) {
+  const now = new Date().toISOString();
+  const { error: paymentError } = await admin
+    .from("payments")
+    .update({ status: "refunded", refunded_at: now })
+    .eq("order_id", orderId)
+    .eq("status", "success");
+  if (paymentError) {
+    console.error("Failed to mark payment refunded", paymentError);
+  }
+
+  const { data: items, error: itemsError } = await admin
+    .from("order_items")
+    .select("id,design_id")
+    .eq("order_id", orderId);
+  if (itemsError) {
+    console.error("Failed to load refunded order items", itemsError);
+  }
+  const rows = (items ?? []) as Array<{ id: string; design_id: string | null }>;
+
+  if (rows.length > 0) {
+    const { error: bonusError } = await admin
+      .from("author_bonuses")
+      .update({ status: "void" })
+      .in("order_item_id", rows.map((row) => row.id))
+      .eq("status", "accrued");
+    if (bonusError) {
+      console.error("Failed to void author bonuses", bonusError);
+    }
+  }
+
+  const designIds = [
+    ...new Set(rows.map((row) => row.design_id).filter(Boolean))
+  ] as string[];
+  for (const designId of designIds) {
+    const { error } = await admin.rpc("decrement_design_order_count", {
+      p_design_id: designId
+    });
+    if (error) console.error("Failed to decrement design order count", error);
+  }
+
+  await releaseOrderStock(admin, orderId);
+}
+
 export const admin = new Hono<AppEnv>();
 
 admin.use("/admin/*", requireAuth, requireRole("admin", "super_admin"));
@@ -519,7 +575,10 @@ admin.patch("/admin/orders/:orderId/status", async (c) => {
 
   const patch: Record<string, unknown> = { status: body.status };
   if (body.status === "cancelled") patch.cancellation_reason = body.note;
-  if (body.status === "refunded") patch.refunded_at = new Date().toISOString();
+  if (body.status === "refunded") {
+    patch.refunded_at = new Date().toISOString();
+    patch.payment_status = "refunded";
+  }
 
   const { error: updateError } = await adminDb
     .from("orders")
@@ -531,18 +590,11 @@ admin.patch("/admin/orders/:orderId/status", async (c) => {
     throw new AppError(500, "INTERNAL_ERROR", "Failed to update order");
   }
 
-  if (body.status === "cancelled" || body.status === "refunded") {
+  if (body.status === "cancelled") {
     await releaseOrderStock(adminDb, orderId);
   }
   if (body.status === "refunded") {
-    const { error: paymentError } = await adminDb
-      .from("payments")
-      .update({ status: "refunded", refunded_at: new Date().toISOString() })
-      .eq("order_id", orderId)
-      .eq("status", "success");
-    if (paymentError) {
-      console.error("Failed to mark payment refunded", paymentError);
-    }
+    await applyRefund(adminDb, orderId);
   }
 
   await adminDb.from("order_status_history").insert({
@@ -659,5 +711,92 @@ admin.post("/admin/orders/:orderId/shipment", async (c) => {
     });
 
     return { status: 201 as const, body: mapShipment(shipment) };
+  });
+});
+
+admin.post("/admin/orders/:orderId/refund", async (c) => {
+  const body = await parseJson(c, refundSchema);
+  const actor = c.get("user");
+  const adminDb = adminClient(c.env);
+  const orderId = c.req.param("orderId");
+
+  return runIdempotent(c, "POST /admin/orders/{id}/refund", body, async () => {
+    const { data, error } = await adminDb
+      .from("orders")
+      .select("id,order_number,user_id,status,total_minor")
+      .eq("id", orderId)
+      .maybeSingle();
+
+    if (error) {
+      console.error("Failed to load order for refund", error);
+      throw new AppError(500, "INTERNAL_ERROR", "Failed to refund order");
+    }
+    if (!data) {
+      throw new AppError(404, "NOT_FOUND", "Замовлення не знайдено");
+    }
+    const order = data as unknown as {
+      id: string;
+      order_number: string;
+      user_id: string;
+      status: string;
+      total_minor: number;
+    };
+
+    if (!canTransition(order.status, "refunded")) {
+      throw new AppError(
+        409,
+        "INVALID_STATUS_TRANSITION",
+        `Повернення недоступне для статусу ${order.status}`
+      );
+    }
+    if (body.amountMinor != null && body.amountMinor !== order.total_minor) {
+      throw new AppError(422, "VALIDATION_ERROR", "Часткове повернення поки не підтримується", [
+        { field: "amountMinor", message: "must equal the order total" }
+      ]);
+    }
+
+    const { data: moved, error: moveError } = await adminDb
+      .from("orders")
+      .update({
+        status: "refunded",
+        payment_status: "refunded",
+        refunded_at: new Date().toISOString()
+      })
+      .eq("id", order.id)
+      .eq("status", order.status)
+      .select("id")
+      .maybeSingle();
+
+    if (moveError) {
+      console.error("Failed to refund order", moveError);
+      throw new AppError(500, "INTERNAL_ERROR", "Failed to refund order");
+    }
+    if (!moved) {
+      throw new AppError(
+        409,
+        "INVALID_STATUS_TRANSITION",
+        "Статус замовлення змінився, спробуйте ще раз"
+      );
+    }
+
+    await applyRefund(adminDb, order.id);
+
+    await adminDb.from("order_status_history").insert({
+      order_id: order.id,
+      from_status: order.status,
+      to_status: "refunded",
+      changed_by: actor.id,
+      note: body.reason
+    });
+
+    await adminDb.from("notifications").insert({
+      user_id: order.user_id,
+      type: "payment",
+      title: "Кошти повернено",
+      body: `За замовленням ${order.order_number} оформлено повернення коштів`,
+      data: { orderId: order.id }
+    });
+
+    return { status: 200 as const, body: await loadAdminOrder(adminDb, order.id) };
   });
 });

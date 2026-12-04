@@ -5,9 +5,11 @@ import { auth } from "./auth";
 import { cart } from "./cart";
 import { catalog } from "./catalog";
 import { config } from "./config";
+import { designs } from "./designs";
 import { delivery } from "./delivery";
 import { health } from "./health";
 import { orders } from "./orders";
+import { uploads } from "./uploads";
 import { users } from "./users";
 import { payments } from "./payments";
 
@@ -23,3 +25,5 @@ routes.route("/", payments);
 routes.route("/", delivery);
 routes.route("/", admin);
 routes.route("/", users);
+routes.route("/", designs);
+routes.route("/", uploads);

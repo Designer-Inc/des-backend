@@ -42,4 +42,16 @@ describe("admin orders access", () => {
     );
     expect(response.status).toBe(401);
   });
+
+  it("rejects anonymous refund", async () => {
+    const response = await app.request(
+      "/admin/orders/00000000-0000-4000-8000-000000000000/refund",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ reason: "Клієнт відмовився" })
+      }
+    );
+    expect(response.status).toBe(401);
+  });
 });

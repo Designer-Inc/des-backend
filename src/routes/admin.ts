@@ -1,7 +1,482 @@
 import { Hono } from "hono";
+import type { SupabaseClient } from "@supabase/supabase-js";
+import { z } from "zod";
 import type { AppEnv } from "../env";
+import { AppError } from "../lib/errors";
+import { canTransition } from "../lib/order-status";
+import { adminClient } from "../lib/supabase";
+import { parseJson } from "../lib/validation";
+import { requireAuth, requireRole } from "../middleware/auth";
+
+const listQuery = z.object({
+  page: z.coerce.number().int().min(1).default(1),
+  limit: z.coerce.number().int().min(1).max(100).default(20),
+  status: z
+    .enum([
+      "pending_payment",
+      "paid",
+      "on_moderation",
+      "in_production",
+      "ready_to_ship",
+      "shipped",
+      "delivered",
+      "cancelled",
+      "refunded"
+    ])
+    .optional(),
+  q: z.string().trim().max(100).optional()
+});
+
+const statusSchema = z.object({
+  status: z.enum([
+    "pending_payment",
+    "paid",
+    "on_moderation",
+    "in_production",
+    "ready_to_ship",
+    "shipped",
+    "delivered",
+    "cancelled",
+    "refunded"
+  ]),
+  note: z.string().min(3).max(500)
+});
+
+interface OrderRow {
+  id: string;
+  order_number: string;
+  user_id: string;
+  status: string;
+  payment_status: string;
+  payment_method: string;
+  customer_name: string;
+  customer_email: string;
+  customer_phone: string;
+  customer_note: string | null;
+  delivery_city_id: string;
+  delivery_city_name: string;
+  delivery_warehouse_id: string;
+  delivery_warehouse_name: string;
+  delivery_recipient_name: string;
+  delivery_recipient_phone: string;
+  delivery_cost_minor: number;
+  subtotal_minor: number;
+  discount_minor: number;
+  total_minor: number;
+  currency: string;
+  cancellation_reason: string | null;
+  created_at: string;
+  paid_at: string | null;
+  refunded_at: string | null;
+  stock_released_at: string | null;
+}
+
+interface OrderItemRow {
+  id: string;
+  position: number;
+  product_id: string;
+  variant_id: string;
+  design_id: string | null;
+  design_version_id: string | null;
+  product_name: string;
+  variant_name: string;
+  unit_price_minor: number;
+  quantity: number;
+  discount_percent: number | string;
+  line_subtotal_minor: number;
+  line_discount_minor: number;
+  line_total_minor: number;
+  is_sample: boolean;
+  personalization_list_id: string | null;
+  author_bonus_minor: number;
+}
+
+interface PrintJobRow {
+  id: string;
+  order_id: string;
+  status: string;
+  attempts: number;
+  last_error: string | null;
+  queued_at: string;
+  started_at: string | null;
+  completed_at: string | null;
+  created_at: string;
+}
+
+function mapSummary(row: OrderRow, itemCount: number) {
+  return {
+    id: row.id,
+    orderNumber: row.order_number,
+    status: row.status,
+    paymentStatus: row.payment_status,
+    paymentMethod: row.payment_method,
+    totalMinor: row.total_minor,
+    currency: row.currency,
+    itemCount,
+    previewUrl: null,
+    createdAt: row.created_at
+  };
+}
+
+function mapItem(row: OrderItemRow) {
+  return {
+    id: row.id,
+    position: row.position,
+    productId: row.product_id,
+    variantId: row.variant_id,
+    designId: row.design_id,
+    designVersionId: row.design_version_id,
+    productName: row.product_name,
+    variantName: row.variant_name,
+    unitPriceMinor: row.unit_price_minor,
+    quantity: row.quantity,
+    discountPercent: Number(row.discount_percent),
+    lineSubtotalMinor: row.line_subtotal_minor,
+    lineDiscountMinor: row.line_discount_minor,
+    lineTotalMinor: row.line_total_minor,
+    isSample: row.is_sample,
+    personalizationListId: row.personalization_list_id,
+    authorBonusMinor: row.author_bonus_minor
+  };
+}
+
+async function loadAdminOrder(admin: SupabaseClient, orderId: string) {
+  const { data, error } = await admin
+    .from("orders")
+    .select("*")
+    .eq("id", orderId)
+    .maybeSingle();
+
+  if (error) {
+    console.error("Failed to load admin order", error);
+    throw new AppError(500, "INTERNAL_ERROR", "Failed to load order");
+  }
+  if (!data) {
+    throw new AppError(404, "NOT_FOUND", "Замовлення не знайдено");
+  }
+
+  const order = data as unknown as OrderRow;
+  const [items, payment, invoice, shipment, history, user, jobs] = await Promise.all([
+    admin
+      .from("order_items")
+      .select("*")
+      .eq("order_id", order.id)
+      .order("position", { ascending: true }),
+    admin
+      .from("payments")
+      .select("*")
+      .eq("order_id", order.id)
+      .order("created_at", { ascending: false })
+      .limit(1)
+      .maybeSingle(),
+    admin.from("invoices").select("*").eq("order_id", order.id).maybeSingle(),
+    admin.from("shipments").select("*").eq("order_id", order.id).maybeSingle(),
+    admin
+      .from("order_status_history")
+      .select("from_status,to_status,note,created_at")
+      .eq("order_id", order.id)
+      .order("created_at", { ascending: true }),
+    admin.from("users").select("id,full_name").eq("id", order.user_id).maybeSingle(),
+    admin
+      .from("print_jobs")
+      .select("*")
+      .eq("order_id", order.id)
+      .order("created_at", { ascending: true })
+  ]);
+
+  if (items.error) {
+    console.error("Failed to load admin order items", items.error);
+    throw new AppError(500, "INTERNAL_ERROR", "Failed to load order");
+  }
+
+  const itemsRows = (items.data ?? []) as unknown as OrderItemRow[];
+  const paymentRow = payment.data as unknown as {
+    id: string;
+    order_id: string;
+    provider: string;
+    method: string;
+    status: string;
+    amount_minor: number;
+    currency: string;
+    provider_payment_url: string | null;
+    failure_reason: string | null;
+    paid_at: string | null;
+    created_at: string;
+  } | null;
+  const invoiceRow = invoice.data as unknown as {
+    id: string;
+    order_id: string;
+    number: string;
+    status: string;
+    total_minor: number;
+    currency: string;
+    issued_at: string;
+    due_at: string;
+    paid_at: string | null;
+    pdf_file_id: string | null;
+  } | null;
+  const shipmentRow = shipment.data as unknown as {
+    id: string;
+    order_id: string;
+    provider: string;
+    tracking_number: string;
+    status: string;
+    shipped_at: string | null;
+    delivered_at: string | null;
+    created_at: string;
+  } | null;
+  const historyRows = (history.data ?? []) as unknown as Array<{
+    from_status: string | null;
+    to_status: string;
+    note: string | null;
+    created_at: string;
+  }>;
+  const userRow = user.data as unknown as { id: string; full_name: string } | null;
+
+  return {
+    ...mapSummary(order, itemsRows.length),
+    items: itemsRows.map(mapItem),
+    customer: {
+      name: order.customer_name,
+      email: order.customer_email,
+      phone: order.customer_phone
+    },
+    delivery: {
+      cityId: order.delivery_city_id,
+      cityName: order.delivery_city_name,
+      warehouseId: order.delivery_warehouse_id,
+      warehouseName: order.delivery_warehouse_name,
+      recipientName: order.delivery_recipient_name,
+      recipientPhone: order.delivery_recipient_phone
+    },
+    customerNote: order.customer_note,
+    cancellationReason: order.cancellation_reason,
+    payment: paymentRow
+      ? {
+          id: paymentRow.id,
+          orderId: paymentRow.order_id,
+          provider: paymentRow.provider,
+          method: paymentRow.method,
+          status: paymentRow.status,
+          amountMinor: paymentRow.amount_minor,
+          currency: paymentRow.currency,
+          paymentUrl: paymentRow.provider_payment_url,
+          failureReason: paymentRow.failure_reason,
+          paidAt: paymentRow.paid_at,
+          createdAt: paymentRow.created_at
+        }
+      : null,
+    invoice: invoiceRow
+      ? {
+          id: invoiceRow.id,
+          orderId: invoiceRow.order_id,
+          number: invoiceRow.number,
+          status: invoiceRow.status,
+          totalMinor: invoiceRow.total_minor,
+          currency: invoiceRow.currency,
+          issuedAt: invoiceRow.issued_at,
+          dueAt: invoiceRow.due_at,
+          paidAt: invoiceRow.paid_at,
+          pdfUrl: invoiceRow.pdf_file_id ? `/api/files/${invoiceRow.pdf_file_id}` : null
+        }
+      : null,
+    shipment: shipmentRow
+      ? {
+          id: shipmentRow.id,
+          orderId: shipmentRow.order_id,
+          provider: shipmentRow.provider,
+          trackingNumber: shipmentRow.tracking_number,
+          status: shipmentRow.status,
+          shippedAt: shipmentRow.shipped_at,
+          deliveredAt: shipmentRow.delivered_at,
+          createdAt: shipmentRow.created_at
+        }
+      : null,
+    timeline:
+      historyRows.length > 0
+        ? historyRows.map((event) => ({
+            fromStatus: event.from_status ?? undefined,
+            toStatus: event.to_status,
+            at: event.created_at,
+            note: event.note ?? undefined
+          }))
+        : [{ toStatus: order.status, at: order.created_at }],
+    user: userRow
+      ? { id: userRow.id, fullName: userRow.full_name, avatarUrl: null }
+      : { id: order.user_id, fullName: order.customer_name, avatarUrl: null },
+    printJobs: ((jobs.data ?? []) as unknown as PrintJobRow[]).map((job) => ({
+      id: job.id,
+      orderId: job.order_id,
+      status: job.status,
+      attempts: job.attempts,
+      lastError: job.last_error,
+      queuedAt: job.queued_at,
+      startedAt: job.started_at,
+      completedAt: job.completed_at,
+      createdAt: job.created_at
+    }))
+  };
+}
+
+async function releaseOrderStock(admin: SupabaseClient, orderId: string) {
+  const { data: released, error } = await admin
+    .from("orders")
+    .update({ stock_released_at: new Date().toISOString() })
+    .eq("id", orderId)
+    .is("stock_released_at", null)
+    .select("id")
+    .maybeSingle();
+
+  if (error) {
+    console.error("Failed to mark stock released", error);
+    throw new AppError(500, "INTERNAL_ERROR", "Failed to release stock");
+  }
+  if (!released) return;
+
+  const { data: items } = await admin
+    .from("order_items")
+    .select("variant_id,quantity")
+    .eq("order_id", orderId);
+
+  for (const item of (items ?? []) as Array<{
+    variant_id: string;
+    quantity: number;
+  }>) {
+    const { error: rpcError } = await admin.rpc("release_variant_stock", {
+      p_variant_id: item.variant_id,
+      p_quantity: item.quantity
+    });
+    if (rpcError) {
+      console.error("Failed to release variant stock", rpcError);
+    }
+  }
+}
 
 export const admin = new Hono<AppEnv>();
 
-// TODO: implement the admin routes from openapi.yaml.
-// Keep the shared error shape, pagination and ownership checks from lib/.
+admin.use("/admin/*", requireAuth, requireRole("admin", "super_admin"));
+
+admin.get("/admin/orders", async (c) => {
+  const parsed = listQuery.safeParse(c.req.query());
+  if (!parsed.success) {
+    throw new AppError(422, "VALIDATION_ERROR", "Invalid admin order query");
+  }
+  const { page, limit, status, q } = parsed.data;
+  const adminDb = adminClient(c.env);
+  const from = (page - 1) * limit;
+
+  let query = adminDb.from("orders").select("*", { count: "exact" });
+  if (status) query = query.eq("status", status);
+  if (q) {
+    const escaped = q.replace(/[\\%_,()]/g, "\\$&");
+    query = query.or(
+      `order_number.ilike.%${escaped}%,customer_name.ilike.%${escaped}%,customer_email.ilike.%${escaped}%`
+    );
+  }
+
+  const { data, error, count } = await query
+    .order("created_at", { ascending: false })
+    .range(from, from + limit - 1);
+
+  if (error) {
+    console.error("Failed to list admin orders", error);
+    throw new AppError(500, "INTERNAL_ERROR", "Failed to list orders");
+  }
+
+  const rows = (data ?? []) as unknown as OrderRow[];
+  const counts = new Map<string, number>();
+  if (rows.length > 0) {
+    const { data: items, error: itemsError } = await adminDb
+      .from("order_items")
+      .select("order_id")
+      .in("order_id", rows.map((row) => row.id));
+    if (itemsError) {
+      console.error("Failed to count admin order items", itemsError);
+      throw new AppError(500, "INTERNAL_ERROR", "Failed to list orders");
+    }
+    for (const item of (items ?? []) as Array<{ order_id: string }>) {
+      counts.set(item.order_id, (counts.get(item.order_id) ?? 0) + 1);
+    }
+  }
+
+  const total = count ?? 0;
+  return c.json({
+    items: rows.map((row) => mapSummary(row, counts.get(row.id) ?? 0)),
+    page,
+    limit,
+    total,
+    hasMore: from + rows.length < total
+  });
+});
+
+admin.get("/admin/orders/:orderId", async (c) => {
+  return c.json(await loadAdminOrder(adminClient(c.env), c.req.param("orderId")));
+});
+
+admin.patch("/admin/orders/:orderId/status", async (c) => {
+  const body = await parseJson(c, statusSchema);
+  const actor = c.get("user");
+  const adminDb = adminClient(c.env);
+  const orderId = c.req.param("orderId");
+
+  const { data, error } = await adminDb
+    .from("orders")
+    .select("id,status")
+    .eq("id", orderId)
+    .maybeSingle();
+
+  if (error) {
+    console.error("Failed to load order status", error);
+    throw new AppError(500, "INTERNAL_ERROR", "Failed to update order");
+  }
+  if (!data) {
+    throw new AppError(404, "NOT_FOUND", "Замовлення не знайдено");
+  }
+
+  const current = data as unknown as { id: string; status: string };
+  if (!canTransition(current.status, body.status)) {
+    throw new AppError(
+      409,
+      "INVALID_STATUS_TRANSITION",
+      `Перехід ${current.status} → ${body.status} недозволений`
+    );
+  }
+
+  const patch: Record<string, unknown> = { status: body.status };
+  if (body.status === "cancelled") patch.cancellation_reason = body.note;
+  if (body.status === "refunded") patch.refunded_at = new Date().toISOString();
+
+  const { error: updateError } = await adminDb
+    .from("orders")
+    .update(patch)
+    .eq("id", orderId);
+
+  if (updateError) {
+    console.error("Failed to update order status", updateError);
+    throw new AppError(500, "INTERNAL_ERROR", "Failed to update order");
+  }
+
+  if (body.status === "cancelled" || body.status === "refunded") {
+    await releaseOrderStock(adminDb, orderId);
+  }
+  if (body.status === "refunded") {
+    const { error: paymentError } = await adminDb
+      .from("payments")
+      .update({ status: "refunded", refunded_at: new Date().toISOString() })
+      .eq("order_id", orderId)
+      .eq("status", "success");
+    if (paymentError) {
+      console.error("Failed to mark payment refunded", paymentError);
+    }
+  }
+
+  await adminDb.from("order_status_history").insert({
+    order_id: orderId,
+    from_status: current.status,
+    to_status: body.status,
+    changed_by: actor.id,
+    note: body.note
+  });
+
+  return c.json(await loadAdminOrder(adminDb, orderId));
+});

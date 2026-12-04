@@ -1,5 +1,6 @@
 import { Hono } from "hono";
 import type { AppEnv } from "../env";
+import { admin } from "./admin";
 import { auth } from "./auth";
 import { cart } from "./cart";
 import { catalog } from "./catalog";
@@ -19,3 +20,4 @@ routes.route("/", cart);
 routes.route("/", orders);
 routes.route("/", payments);
 routes.route("/", delivery);
+routes.route("/", admin);

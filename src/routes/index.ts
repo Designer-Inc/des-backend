@@ -8,6 +8,7 @@ import { config } from "./config";
 import { delivery } from "./delivery";
 import { health } from "./health";
 import { orders } from "./orders";
+import { users } from "./users";
 import { payments } from "./payments";
 
 export const routes = new Hono<AppEnv>();
@@ -21,3 +22,4 @@ routes.route("/", orders);
 routes.route("/", payments);
 routes.route("/", delivery);
 routes.route("/", admin);
+routes.route("/", users);

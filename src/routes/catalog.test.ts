@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { app } from "../app";
 import type { Env } from "../env";
 
-const db = vi.hoisted(() => ({ rows: [] as unknown[], count: 0 }));
+const db = vi.hoisted(() => ({ rows: [] as unknown[], count: 0, filters: [] as string[] }));
 
 vi.mock("../lib/supabase", () => {
   const query = {
@@ -10,6 +10,10 @@ vi.mock("../lib/supabase", () => {
     eq: () => query,
     order: () => query,
     ilike: () => query,
+    or: (filter: string) => {
+      db.filters.push(filter);
+      return query;
+    },
     range: async () => ({ data: db.rows, error: null, count: db.count })
   };
 
@@ -42,5 +46,28 @@ describe("empty catalog", () => {
 
     expect(response.status).toBe(200);
     expect(body.items).toEqual([]);
+  });
+});
+
+describe("product search", () => {
+  it("matches Ukrainian word forms against name, description and category", async () => {
+    db.filters = [];
+    const response = await app.request(`/products?q=${encodeURIComponent("худі")}`, {}, env);
+
+    expect(response.status).toBe(200);
+    expect(db.filters[0]).toBe("name.ilike.%худі%,name.ilike.%худ%");
+    expect(db.filters[1]).toBe(
+      "name.ilike.%худі%,description.ilike.%худі%,name.ilike.%худ%,description.ilike.%худ%"
+    );
+  });
+
+  it("returns an empty page for a query of punctuation only", async () => {
+    db.filters = [];
+    const response = await app.request(`/products?q=${encodeURIComponent("%,()")}`, {}, env);
+    const body = (await response.json()) as { total: number };
+
+    expect(response.status).toBe(200);
+    expect(body.total).toBe(0);
+    expect(db.filters).toEqual([]);
   });
 });

@@ -2,9 +2,33 @@ import { Hono } from "hono";
 import { z } from "zod";
 import type { AppEnv } from "../env";
 import { AppError } from "../lib/errors";
+import { productSearchFilter, searchTerms } from "../lib/search";
 import { adminClient } from "../lib/supabase";
 
 export const catalog = new Hono<AppEnv>();
+
+type Admin = ReturnType<typeof adminClient>;
+
+// Builds the product `or` filter for a free-text query, including products of
+// categories whose name matches (so "одяг" finds T-shirts and hoodies).
+async function productQueryFilter(admin: Admin, q: string): Promise<string | null> {
+  const terms = searchTerms(q);
+  if (terms.length === 0) return null;
+
+  const { data, error } = await admin
+    .from("categories")
+    .select("id")
+    .eq("is_active", true)
+    .or(terms.map((term) => `name.ilike.%${term}%`).join(","));
+
+  if (error) {
+    console.error("Failed to match categories", error);
+    throw new AppError(500, "INTERNAL_ERROR", "Failed to search catalog");
+  }
+
+  const categoryIds = ((data ?? []) as { id: string }[]).map((row) => row.id);
+  return productSearchFilter(terms, categoryIds);
+}
 
 interface CategoryRow {
   id: string;
@@ -184,14 +208,18 @@ catalog.get("/products", async (c) => {
   const { page, limit, q, categoryId, sort } = parsed.data;
   const from = (page - 1) * limit;
 
-  let query = adminClient(c.env)
+  const admin = adminClient(c.env);
+  let query = admin
     .from("products")
     .select(productSummarySelect, { count: "exact" })
     .eq("is_active", true);
 
   if (q) {
-    const escaped = q.replace(/[\\%_]/g, "\\$&");
-    query = query.ilike("name", `%${escaped}%`);
+    const filter = await productQueryFilter(admin, q);
+    if (!filter) {
+      return c.json({ items: [], page, limit, total: 0, hasMore: false });
+    }
+    query = query.or(filter);
   }
 
   if (categoryId) {
@@ -239,12 +267,17 @@ catalog.get("/search", async (c) => {
     throw new AppError(422, "VALIDATION_ERROR", "Search query must be 1...100 characters");
   }
 
-  const escaped = q.replace(/[\\%_,()]/g, "\\$&");
-  const { data, error, count } = await adminClient(c.env)
+  const admin = adminClient(c.env);
+  const filter = await productQueryFilter(admin, q);
+  if (!filter) {
+    return c.json({ query: q, products: [], designs: [], totalProducts: 0, totalDesigns: 0 });
+  }
+
+  const { data, error, count } = await admin
     .from("products")
     .select(productSummarySelect, { count: "exact" })
     .eq("is_active", true)
-    .or(`name.ilike.%${escaped}%,description.ilike.%${escaped}%`)
+    .or(filter)
     .order("name", { ascending: true })
     .range(0, limit - 1);
 

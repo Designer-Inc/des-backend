@@ -6,6 +6,7 @@ import { fromBase64, toBase64 } from "../lib/base64";
 import { AppError } from "../lib/errors";
 import { fileUrl } from "../lib/file-url";
 import { imageSize, sniffMime, unsafeSvgReason } from "../lib/image-file";
+import { detectListFormat, LIST_MIME_TYPES } from "../lib/personalization";
 import { adminClient } from "../lib/supabase";
 import { parseJson } from "../lib/validation";
 import { requireAuth } from "../middleware/auth";
@@ -70,6 +71,7 @@ function maxBytes(kind: string): number {
 }
 
 function allowedMime(kind: string, mime: string): boolean {
+  if (kind === "personalization_list") return LIST_MIME_TYPES.includes(mime);
   if (kind === "artwork") return ["image/png", "image/jpeg", "image/svg+xml"].includes(mime);
   if (kind === "vector") return ["application/pdf", "application/postscript"].includes(mime);
   return mime.startsWith("image/") || mime === "application/pdf";
@@ -113,6 +115,9 @@ async function loadFile(
   }
   return (data as unknown as FileRow | null) ?? null;
 }
+
+const FILE_COLUMNS =
+  "id,owner_id,kind,status,visibility,original_name,mime_type,size_bytes,width_px,height_px,dpi,checksum_sha256,metadata,locked_at,created_at";
 
 export const uploads = new Hono<AppEnv>();
 
@@ -160,6 +165,16 @@ uploads.post("/uploads", requireAuth, async (c) => {
   );
 });
 
+uploads.get("/uploads/:uploadId", requireAuth, async (c) => {
+  const user = c.get("user");
+  const file = await loadFile(adminClient(c.env), c.req.param("uploadId"));
+  // Чужі й видалені завантаження виглядають як неіснуючі.
+  if (!file || file.owner_id !== user.id || file.status === "deleted") {
+    throw new AppError(404, "NOT_FOUND", "Завантаження не знайдено");
+  }
+  return c.json(mapFile(c.env, file));
+});
+
 uploads.put("/uploads/:uploadId/binary", async (c) => {
   const admin = adminClient(c.env);
   const file = await loadFile(admin, c.req.param("uploadId"));
@@ -190,6 +205,40 @@ uploads.put("/uploads/:uploadId/binary", async (c) => {
   return c.body(null, 204);
 });
 
+/** Список імен перевіряється за вмістом, а не за mime з клієнта: xlsx це zip, csv це текст. */
+async function completeListUpload(
+  env: AppEnv["Bindings"],
+  admin: SupabaseClient,
+  file: FileRow,
+  bytes: Uint8Array
+) {
+  const format = detectListFormat(bytes);
+  if (!format) {
+    throw new AppError(415, "UNSUPPORTED_MEDIA_TYPE", "Очікується CSV або XLSX");
+  }
+  const mime =
+    format === "xlsx"
+      ? "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+      : "text/csv";
+
+  const { data, error } = await admin
+    .from("files")
+    .update({
+      status: "ready",
+      mime_type: mime,
+      size_bytes: bytes.length,
+      ready_at: new Date().toISOString()
+    })
+    .eq("id", file.id)
+    .select(FILE_COLUMNS)
+    .single();
+  if (error || !data) {
+    console.error("Failed to complete list upload", error);
+    throw new AppError(500, "INTERNAL_ERROR", "Failed to complete upload");
+  }
+  return mapFile(env, data as unknown as FileRow);
+}
+
 uploads.post("/uploads/:uploadId/complete", requireAuth, async (c) => {
   const user = c.get("user");
   const admin = adminClient(c.env);
@@ -206,6 +255,11 @@ uploads.post("/uploads/:uploadId/complete", requireAuth, async (c) => {
     throw new AppError(422, "VALIDATION_ERROR", "Файл ще не завантажено");
   }
   const bytes = fromBase64(file.metadata.dataBase64);
+
+  if (file.kind === "personalization_list") {
+    return c.json(await completeListUpload(c.env, admin, file, bytes));
+  }
+
   const mime = sniffMime(bytes);
   if (!mime || !allowedMime(file.kind, mime)) {
     throw new AppError(415, "UNSUPPORTED_MEDIA_TYPE", "Вміст файлу не відповідає формату");

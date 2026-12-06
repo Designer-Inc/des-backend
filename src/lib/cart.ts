@@ -6,6 +6,7 @@ import {
   type DpiWarning
 } from "./dpi";
 import { deliveryQuote } from "./delivery";
+import { personalizationMismatch, type OrderListRow } from "./personalization-order";
 import { lineAmounts, pickDiscountPercent, type DiscountTier } from "./pricing";
 
 export interface CartItemInput {
@@ -344,6 +345,27 @@ export async function quoteCart(
 
       if (version && design.base_product_id === product.id) {
         warnings.push(...(await dpiWarningsForDesign(admin, design, version, position)));
+      }
+    }
+
+    if (item.personalizationListId) {
+      const { data: listData, error: listError } = await admin
+        .from("personalization_lists")
+        .select("id,user_id,row_count,status")
+        .eq("id", item.personalizationListId)
+        .maybeSingle();
+      if (listError) {
+        console.error("Failed to load personalization list for quote", listError);
+        throw new AppError(500, "INTERNAL_ERROR", "Failed to calculate quote");
+      }
+      const reason = personalizationMismatch(
+        item,
+        (listData as unknown as OrderListRow | null) ?? null,
+        options.userId ?? null,
+        (version?.canvas as { objects?: never[] } | undefined) ?? null
+      );
+      if (reason) {
+        warnings.push({ code: "PERSONALIZATION_MISMATCH", message: reason, position });
       }
     }
 

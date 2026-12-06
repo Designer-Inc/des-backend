@@ -170,6 +170,7 @@ bunx wrangler secret put SUPABASE_SERVICE_ROLE_KEY
 | `COOKIE_SECURE` | `false` на localhost, `true` на HTTPS |
 | `COOKIE_PATH` | Шлях refresh-cookie; у production `/` для same-origin `/api/auth/*` |
 | `DEMO_MODE` | `true` для dev-заглушок |
+| `INVOICE_SELLER_NAME`, `INVOICE_SELLER_TAX_ID`, `INVOICE_SELLER_IBAN`, `INVOICE_SELLER_BANK`, `INVOICE_SELLER_ADDRESS` | Реквізити отримувача в PDF-рахунку. Задайте всі п'ять: якщо хоч одного немає, у PDF буде примітка замість реквізитів |
 
 `.dev.vars` не комітиться. У production:
 

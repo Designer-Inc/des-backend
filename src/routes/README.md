@@ -1,20 +1,29 @@
 # Route modules
 
-Каркас містить інфраструктуру і кілька робочих endpoint-ів. Решту треба реалізувати за `../openapi.yaml` з `des-docs`.
+Усі модулі змонтовано в `index.ts`. Контракт: `../openapi.yaml` у `des-docs`, правила й стани: `PRODUCT_SPEC.md`.
 
-| Файл | Статус | Що додати |
-| --- | --- | --- |
-| `health.ts` | Готово | `GET /health` |
-| `config.ts` | Готово | `GET /config` |
-| `auth.ts` | Частково | register, login, refresh, logout, forgot, reset, email verify, Google, me |
-| `catalog.ts` | Частково | `GET /categories`, `/products`, `/products/:id`; TODO designs, search |
-| `designs.ts` | TODO | CRUD чернеток, publish, fork, versions, stats, reports |
-| `uploads.ts` | TODO | signed upload, complete, file delete |
-| `cart.ts` | TODO | quote, pricing, discounts, delivery estimate |
-| `delivery.ts` | TODO | Nova Poshta cities, warehouses, quote |
-| `orders.ts` | TODO | create, list, detail, cancel, payment, invoice, shipment |
-| `moderation.ts` | TODO | design queue, order queue, reports, decisions |
-| `admin.ts` | TODO | catalog, orders, print queue, users, stats, audit |
+| Файл | Що в ньому |
+| --- | --- |
+| `health.ts`, `config.ts` | `GET /health`, `GET /config` |
+| `auth.ts` | register, login, refresh, logout, forgot, reset, verify email, Google, me |
+| `users.ts` | `PATCH /users/me`, статистика й винагорода автора, реквізити компанії, видалення акаунта, сповіщення |
+| `catalog.ts` | категорії, товари, пошук |
+| `designs.ts` | CRUD чернеток, publish, fork, версії, статистика, скарги |
+| `moderation.ts` | черга дизайнів і замовлень, рішення, скарги |
+| `uploads.ts` | завантаження файлів, `GET /uploads/{id}`, видача й видалення файлів |
+| `personalization.ts` | списки імен (CSV/XLSX), перевірка вміщення найдовшого імені |
+| `cart.ts` | quote, знижки, доставка |
+| `delivery.ts` | міста, відділення, вартість Нової Пошти |
+| `orders.ts` | створення (разом із рахунком для банківського переказу), список, деталі, скасування |
+| `invoices.ts` | `POST/GET /orders/{id}/invoice`, `GET /invoices/{id}/pdf` |
+| `payments.ts` | оплата карткою, webhook |
+| `admin.ts` | замовлення: статуси, відправлення, повернення |
+| `admin-catalog.ts` | CRUD категорій і товарів із варіантами |
+| `admin-print.ts` | черга друку, print jobs, файли друку |
+| `admin-stats.ts` | дашборд, журнал аудиту |
+| `admin-users.ts` | користувачі: пошук, блокування, зміна ролі |
+
+Чиста логіка (розбір, розрахунки, PDF) лежить у `src/lib/`, у `routes/` лише HTTP, доступ і запити до БД.
 
 ## Правила
 

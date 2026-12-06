@@ -66,7 +66,7 @@ const refundSchema = z.object({
   amountMinor: z.number().int().min(1).nullish()
 });
 
-interface OrderRow {
+export interface OrderRow {
   id: string;
   order_number: string;
   user_id: string;
@@ -127,7 +127,7 @@ interface PrintJobRow {
   created_at: string;
 }
 
-function mapSummary(row: OrderRow, itemCount: number) {
+export function mapSummary(row: OrderRow, itemCount: number) {
   return {
     id: row.id,
     orderNumber: row.order_number,
@@ -164,7 +164,7 @@ function mapItem(row: OrderItemRow) {
   };
 }
 
-async function loadAdminOrder(admin: SupabaseClient, orderId: string) {
+export async function loadAdminOrder(admin: SupabaseClient, orderId: string) {
   const { data, error } = await admin
     .from("orders")
     .select("*")
@@ -383,7 +383,7 @@ async function releaseOrderStock(admin: SupabaseClient, orderId: string) {
  * shortcut: the demo provider has no money to return, so the refund is a local
  * status change; the LiqPay `refund` call belongs here with sandbox keys.
  */
-async function applyRefund(admin: SupabaseClient, orderId: string) {
+export async function applyRefund(admin: SupabaseClient, orderId: string) {
   const now = new Date().toISOString();
   const { error: paymentError } = await admin
     .from("payments")

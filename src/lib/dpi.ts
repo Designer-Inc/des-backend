@@ -53,3 +53,54 @@ export function canvasDpiWarnings(
 
   return warnings;
 }
+
+export interface FileSize {
+  widthPx: number;
+  heightPx: number;
+}
+
+export interface ImageDpi {
+  fileId: string;
+  widthPx: number;
+  heightPx: number;
+  dpi: number;
+}
+
+export interface DpiInfo {
+  minDpi: number;
+  images: ImageDpi[];
+}
+
+/**
+ * Дані для черги модерації: DPI кожного зображення на макеті та мінімальний.
+ * Формула та сама, що в `canvasDpiWarnings`. Для макета без зображень
+ * `minDpi` дорівнює 0, а `images` порожній.
+ */
+export function canvasDpiInfo(
+  objects: CanvasImageObject[],
+  pxPerMm: number,
+  files: Map<string, FileSize>
+): DpiInfo {
+  const images: ImageDpi[] = [];
+
+  for (const object of objects) {
+    if (String(object.type ?? "").toLowerCase() !== "image" || !object.fileId) continue;
+    const file = files.get(object.fileId);
+    const printedWidthPx = Number(object.width ?? 0) * Math.abs(Number(object.scaleX ?? 1));
+    if (!file || !printedWidthPx) continue;
+
+    const dpi = effectiveDpi(file.widthPx, printedWidthPx / pxPerMm);
+    if (dpi === null) continue;
+    images.push({
+      fileId: object.fileId,
+      widthPx: file.widthPx,
+      heightPx: file.heightPx,
+      dpi: Math.round(dpi)
+    });
+  }
+
+  return {
+    minDpi: images.length === 0 ? 0 : Math.min(...images.map((image) => image.dpi)),
+    images
+  };
+}

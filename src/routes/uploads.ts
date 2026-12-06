@@ -3,6 +3,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { z } from "zod";
 import type { AppEnv } from "../env";
 import { AppError } from "../lib/errors";
+import { fileUrl } from "../lib/file-url";
 import { imageSize, sniffMime, unsafeSvgReason } from "../lib/image-file";
 import { adminClient } from "../lib/supabase";
 import { parseJson } from "../lib/validation";
@@ -73,12 +74,6 @@ function allowedMime(kind: string, mime: string): boolean {
   return mime.startsWith("image/") || mime === "application/pdf";
 }
 
-function fileUrl(_env: AppEnv["Bindings"], id: string): string {
-  // Same-origin path: the SvelteKit /api proxy keeps uploads and previews on
-  // the application origin (ADR-0006).
-  return `/api/files/${id}`;
-}
-
 function mapFile(env: AppEnv["Bindings"], row: FileRow) {
   return {
     id: row.id,
@@ -92,7 +87,7 @@ function mapFile(env: AppEnv["Bindings"], row: FileRow) {
     heightPx: row.height_px,
     dpi: row.dpi,
     checksumSha256: row.checksum_sha256,
-    url: row.status === "ready" ? fileUrl(env, row.id) : null,
+    url: row.status === "ready" ? fileUrl(row.id) : null,
     urlExpiresAt:
       row.status === "ready" ? new Date(Date.now() + 60 * 60 * 1000).toISOString() : null,
     lockedAt: row.locked_at,

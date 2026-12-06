@@ -2,6 +2,7 @@ import { Hono } from "hono";
 import { z } from "zod";
 import type { AppEnv } from "../env";
 import { AppError } from "../lib/errors";
+import { fileUrl } from "../lib/file-url";
 import { productSearchFilter, searchTerms } from "../lib/search";
 import { adminClient } from "../lib/supabase";
 
@@ -11,7 +12,7 @@ type Admin = ReturnType<typeof adminClient>;
 
 // Builds the product `or` filter for a free-text query, including products of
 // categories whose name matches (so "одяг" finds T-shirts and hoodies).
-async function productQueryFilter(admin: Admin, q: string): Promise<string | null> {
+export async function productQueryFilter(admin: Admin, q: string): Promise<string | null> {
   const terms = searchTerms(q);
   if (terms.length === 0) return null;
 
@@ -30,7 +31,7 @@ async function productQueryFilter(admin: Admin, q: string): Promise<string | nul
   return productSearchFilter(terms, categoryIds);
 }
 
-interface CategoryRow {
+export interface CategoryRow {
   id: string;
   name: string;
   slug: string;
@@ -39,7 +40,8 @@ interface CategoryRow {
   is_active: boolean;
 }
 
-interface ProductRow {
+export interface ProductRow {
+  images?: ProductImageRow[] | null;
   id: string;
   name: string;
   slug: string;
@@ -52,7 +54,15 @@ interface ProductRow {
   category: CategoryRow | null;
 }
 
-interface VariantRow {
+export interface ProductImageRow {
+  id: string;
+  file_id: string;
+  position: number;
+  alt: string | null;
+}
+
+export interface VariantRow {
+  mockup_file_id: string | null;
   id: string;
   sku: string;
   color_name: string;
@@ -63,7 +73,7 @@ interface VariantRow {
   is_active: boolean;
 }
 
-interface PrintAreaRow {
+export interface PrintAreaRow {
   id: string;
   name: string;
   width_mm: number;
@@ -74,14 +84,14 @@ interface PrintAreaRow {
   min_dpi: number;
 }
 
-interface DiscountTierRow {
+export interface DiscountTierRow {
   id: string;
   min_quantity: number;
   discount_percent: number;
   is_active: boolean;
 }
 
-interface ProductDetailRow extends ProductRow {
+export interface ProductDetailRow extends ProductRow {
   is_customizable: boolean;
   variants: VariantRow[] | null;
   print_areas: PrintAreaRow[] | null;
@@ -91,7 +101,9 @@ interface ProductDetailRow extends ProductRow {
 const categorySelect =
   "category:categories(id,name,slug,description,position,is_active)";
 
-const productSummarySelect = [
+const imagesSelect = "images:product_images(id,file_id,position,alt)";
+
+export const productSummarySelect = [
   "id",
   "name",
   "slug",
@@ -101,13 +113,14 @@ const productSummarySelect = [
   "production_method",
   "fabric_type",
   "is_active",
-  categorySelect
+  categorySelect,
+  imagesSelect
 ].join(",");
 
-const productDetailSelect = [
+export const productDetailSelect = [
   productSummarySelect,
   "is_customizable",
-  "variants:product_variants(id,sku,color_name,color_hex,size,price_delta_minor,stock_quantity,is_active)",
+  "variants:product_variants(id,sku,color_name,color_hex,size,price_delta_minor,stock_quantity,mockup_file_id,is_active)",
   "print_areas:print_areas(id,name,width_mm,height_mm,offset_x_mm,offset_y_mm,mockup_px_per_mm,min_dpi)",
   "discount_tiers:discount_tiers(id,min_quantity,discount_percent,is_active)"
 ].join(",");
@@ -120,7 +133,7 @@ const listQuery = z.object({
   sort: z.enum(["newest", "price_asc", "price_desc", "popular"]).default("newest")
 });
 
-function mapCategory(row: CategoryRow) {
+export function mapCategory(row: CategoryRow) {
   return {
     id: row.id,
     name: row.name,
@@ -131,7 +144,12 @@ function mapCategory(row: CategoryRow) {
   };
 }
 
-function mapProductSummary(row: ProductRow) {
+function sortedImages(row: ProductRow): ProductImageRow[] {
+  return [...(row.images ?? [])].sort((a, b) => a.position - b.position);
+}
+
+export function mapProductSummary(row: ProductRow) {
+  const cover = sortedImages(row)[0];
   return {
     id: row.id,
     name: row.name,
@@ -139,20 +157,32 @@ function mapProductSummary(row: ProductRow) {
     ...(row.category ? { category: mapCategory(row.category) } : {}),
     basePriceMinor: row.base_price_minor,
     currency: row.currency,
-    coverImageUrl: null,
+    coverImageUrl: cover ? fileUrl(cover.file_id) : null,
     productionMethod: row.production_method,
     fabricType: row.fabric_type,
     isActive: row.is_active
   };
 }
 
-function mapProductDetail(row: ProductDetailRow) {
+/**
+ * Деталі товару. Для покупців неактивні варіанти й знижки приховані
+ * (`includeInactive: false`), адмінка бачить усе.
+ */
+export function mapProductDetail(row: ProductDetailRow, options: { includeInactive: boolean }) {
+  const keep = <T extends { is_active: boolean }>(items: T[] | null) =>
+    (items ?? []).filter((item) => options.includeInactive || item.is_active);
+
   return {
     ...mapProductSummary(row),
     description: row.description,
     isCustomizable: row.is_customizable,
-    images: [],
-    variants: (row.variants ?? []).map((variant) => ({
+    images: sortedImages(row).map((image) => ({
+      id: image.id,
+      url: fileUrl(image.file_id),
+      alt: image.alt,
+      position: image.position
+    })),
+    variants: keep(row.variants).map((variant) => ({
       id: variant.id,
       sku: variant.sku,
       colorName: variant.color_name,
@@ -160,7 +190,7 @@ function mapProductDetail(row: ProductDetailRow) {
       size: variant.size,
       priceDeltaMinor: variant.price_delta_minor,
       stockQuantity: variant.stock_quantity,
-      mockupUrl: null,
+      mockupUrl: variant.mockup_file_id ? fileUrl(variant.mockup_file_id) : null,
       isActive: variant.is_active
     })),
     printAreas: (row.print_areas ?? []).map((area) => ({
@@ -173,7 +203,7 @@ function mapProductDetail(row: ProductDetailRow) {
       mockupPxPerMm: Number(area.mockup_px_per_mm),
       minDpi: area.min_dpi
     })),
-    discountTiers: (row.discount_tiers ?? []).map((tier) => ({
+    discountTiers: keep(row.discount_tiers).map((tier) => ({
       id: tier.id,
       minQuantity: tier.min_quantity,
       discountPercent: Number(tier.discount_percent),
@@ -317,7 +347,7 @@ catalog.get("/products/:productId", async (c) => {
     throw new AppError(404, "NOT_FOUND", "Product not found");
   }
 
-  return c.json(mapProductDetail(data as unknown as ProductDetailRow));
+  return c.json(mapProductDetail(data as unknown as ProductDetailRow, { includeInactive: false }));
 });
 
 // TODO: GET /designs, GET /designs/:id, GET /designs/mine, GET /search.

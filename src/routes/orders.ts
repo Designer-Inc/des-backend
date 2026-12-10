@@ -114,7 +114,7 @@ interface OrderItemRow {
   author_bonus_minor: number;
 }
 
-interface PaymentRow {
+export interface PaymentRow {
   id: string;
   order_id: string;
   provider: string;
@@ -163,7 +163,7 @@ function mapSummary(row: OrderRow, itemCount: number) {
   };
 }
 
-function mapPayment(row: PaymentRow) {
+export function mapPayment(row: PaymentRow) {
   return {
     id: row.id,
     orderId: row.order_id,

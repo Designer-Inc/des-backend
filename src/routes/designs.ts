@@ -3,7 +3,15 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { z } from "zod";
 import type { AppEnv } from "../env";
 import { validateCanvas, type CanvasInput } from "../lib/design-canvas";
+import {
+  assertPublishable,
+  forkedTitle,
+  isForkable,
+  nextVersionNumber,
+  staffRole
+} from "../lib/design-lifecycle";
 import { AppError } from "../lib/errors";
+import { mapReport, type ReportRow } from "../lib/report";
 import { getBearerToken } from "../lib/bearer";
 import { adminClient, anonClient } from "../lib/supabase";
 import { loadUserProfile } from "../lib/user";
@@ -49,6 +57,21 @@ const listQuery = z.object({
   sort: z.enum(["newest", "popular"]).default("newest")
 });
 
+const publishSchema = z.object({
+  rightsConfirmed: z.literal(true),
+  rightsDocumentVersion: z.string().trim().min(1).max(50)
+});
+
+const reportSchema = z.object({
+  reason: z.enum(["copyright", "offensive", "illegal", "spam", "other"]),
+  details: z.string().trim().max(1000).optional()
+});
+
+const pageQuery = z.object({
+  page: z.coerce.number().int().min(1).default(1),
+  limit: z.coerce.number().int().min(1).max(100).default(20)
+});
+
 const mineQuery = z.object({
   page: z.coerce.number().int().min(1).default(1),
   limit: z.coerce.number().int().min(1).max(100).default(20),
@@ -57,7 +80,7 @@ const mineQuery = z.object({
     .optional()
 });
 
-interface DesignRow {
+export interface DesignRow {
   id: string;
   author_id: string;
   base_product_id: string;
@@ -102,7 +125,8 @@ async function validateDesignInput(
   userId: string,
   baseProductId: string,
   printAreaId: string,
-  canvas: CanvasInput
+  canvas: CanvasInput,
+  inheritedFileIds: ReadonlySet<string> = new Set()
 ): Promise<void> {
   const { data: productData, error: productError } = await admin
     .from("products")
@@ -169,7 +193,13 @@ async function validateDesignInput(
       status: string;
     }>;
     const valid = new Set(
-      rows.filter((file) => file.owner_id === userId && file.status === "ready").map((file) => file.id)
+      rows
+        .filter(
+          (file) =>
+            file.status === "ready" &&
+            (file.owner_id === userId || inheritedFileIds.has(file.id))
+        )
+        .map((file) => file.id)
     );
     if (fileIds.some((id) => !valid.has(id))) {
       throw new AppError(422, "VALIDATION_ERROR", "Файли макета недоступні");
@@ -177,7 +207,7 @@ async function validateDesignInput(
   }
 }
 
-async function mapDesigns(
+export async function mapDesigns(
   admin: SupabaseClient,
   rows: DesignRow[]
 ) {
@@ -252,6 +282,40 @@ async function mapDesigns(
       files: []
     };
   });
+}
+
+/**
+ * Копія опублікованого дизайну посилається на файли першого автора. Такі файли
+ * вже пройшли модерацію разом з оригіналом, тому дозволяємо їх у макеті копії.
+ */
+async function inheritedFileIds(
+  admin: SupabaseClient,
+  design: Pick<DesignRow, "forked_from_id">
+): Promise<Set<string>> {
+  if (!design.forked_from_id) return new Set();
+  const { data, error } = await admin
+    .from("design_files")
+    .select("file_id")
+    .eq("design_id", design.forked_from_id);
+  if (error) {
+    console.error("Failed to load inherited design files", error);
+    throw new AppError(500, "INTERNAL_ERROR", "Failed to validate design");
+  }
+  return new Set(((data ?? []) as Array<{ file_id: string }>).map((row) => row.file_id));
+}
+
+async function loadDesign(admin: SupabaseClient, designId: string): Promise<DesignRow | null> {
+  const { data, error } = await admin
+    .from("designs")
+    .select("*")
+    .eq("id", designId)
+    .is("deleted_at", null)
+    .maybeSingle();
+  if (error) {
+    console.error("Failed to load design", error);
+    throw new AppError(500, "INTERNAL_ERROR", "Failed to load design");
+  }
+  return (data as unknown as DesignRow | null) ?? null;
 }
 
 export const designs = new Hono<AppEnv>();
@@ -448,7 +512,8 @@ designs.patch("/designs/:designId", requireAuth, async (c) => {
       user.id,
       design.base_product_id,
       design.print_area_id,
-      body.canvas as CanvasInput
+      body.canvas as CanvasInput,
+      await inheritedFileIds(admin, design)
     );
   }
 
@@ -510,4 +575,324 @@ designs.delete("/designs/:designId", requireAuth, async (c) => {
   }
 
   return c.body(null, 204);
+});
+
+designs.post("/designs/:designId/publish", requireAuth, async (c) => {
+  const body = await parseJson(c, publishSchema);
+  const user = c.get("user");
+  const admin = adminClient(c.env);
+
+  const design = await loadDesign(admin, c.req.param("designId"));
+  if (!design || design.author_id !== user.id) {
+    throw new AppError(404, "NOT_FOUND", "Дизайн не знайдено");
+  }
+  assertPublishable({
+    status: design.status,
+    title: design.title,
+    canvas: design.canvas
+  });
+
+  // Сервер заново перевіряє межі зони друку та файли (FR-14), а не довіряє чернетці.
+  await validateDesignInput(
+    admin,
+    user.id,
+    design.base_product_id,
+    design.print_area_id,
+    design.canvas,
+    await inheritedFileIds(admin, design)
+  );
+
+  const { data: versionRows, error: versionsError } = await admin
+    .from("design_versions")
+    .select("version_number")
+    .eq("design_id", design.id);
+  if (versionsError) {
+    console.error("Failed to load design versions", versionsError);
+    throw new AppError(500, "INTERNAL_ERROR", "Failed to publish design");
+  }
+  const versionNumber = nextVersionNumber(
+    ((versionRows ?? []) as Array<{ version_number: number }>).map((row) => row.version_number)
+  );
+
+  const confirmedAt = new Date().toISOString();
+  const { data: version, error: insertError } = await admin
+    .from("design_versions")
+    .insert({
+      design_id: design.id,
+      version_number: versionNumber,
+      source: "author",
+      status: "pending_moderation",
+      canvas: design.canvas,
+      base_product_id: design.base_product_id,
+      print_area_id: design.print_area_id,
+      rights_confirmed_at: confirmedAt,
+      rights_document_version: body.rightsDocumentVersion,
+      author_bonus_percent: design.author_bonus_percent,
+      created_by: user.id
+    })
+    .select("id")
+    .single();
+  if (insertError || !version) {
+    console.error("Failed to create design version", insertError);
+    throw new AppError(500, "INTERNAL_ERROR", "Failed to publish design");
+  }
+  const versionId = (version as unknown as { id: string }).id;
+
+  // Умовне оновлення: якщо статус змінився між перевіркою й записом, відкочуємо версію.
+  const { data: updated, error: updateError } = await admin
+    .from("designs")
+    .update({
+      status: "pending_moderation",
+      rights_confirmed_at: confirmedAt,
+      rights_document_version: body.rightsDocumentVersion,
+      rejection_reason: null
+    })
+    .eq("id", design.id)
+    .in("status", ["draft", "rejected"])
+    .select("*");
+  const updatedRows = (updated ?? []) as unknown as DesignRow[];
+  if (updateError || updatedRows.length === 0) {
+    await admin.from("design_versions").delete().eq("id", versionId);
+    if (updateError) {
+      console.error("Failed to submit design", updateError);
+      throw new AppError(500, "INTERNAL_ERROR", "Failed to publish design");
+    }
+    throw new AppError(409, "CONFLICT", "Статус дизайну змінився, спробуйте ще раз");
+  }
+
+  const { error: consentError } = await admin.from("legal_acceptances").insert({
+    user_id: user.id,
+    consent_type: "design_rights",
+    document_version: body.rightsDocumentVersion,
+    context_type: "design_publish",
+    context_id: design.id
+  });
+  if (consentError) {
+    console.error("Failed to store design rights consent", consentError);
+  }
+
+  const mapped = await mapDesigns(admin, [updatedRows[0]]);
+  return c.json(mapped[0]);
+});
+
+designs.post("/designs/:designId/fork", requireAuth, async (c) => {
+  const user = c.get("user");
+  const admin = adminClient(c.env);
+
+  const source = await loadDesign(admin, c.req.param("designId"));
+  if (!source) {
+    throw new AppError(404, "NOT_FOUND", "Дизайн не знайдено");
+  }
+  if (!isForkable(source.status)) {
+    // Чужі неопубліковані дизайни для користувача не існують, власні й службові бачимо.
+    if (source.author_id !== user.id && !staffRole(user.role)) {
+      throw new AppError(404, "NOT_FOUND", "Дизайн не знайдено");
+    }
+    throw new AppError(403, "FORBIDDEN", "Взяти за основу можна лише опублікований дизайн");
+  }
+
+  const { data: created, error } = await admin
+    .from("designs")
+    .insert({
+      author_id: user.id,
+      base_product_id: source.base_product_id,
+      print_area_id: source.print_area_id,
+      forked_from_id: source.id,
+      title: forkedTitle(source.title),
+      description: source.description,
+      tags: source.tags,
+      canvas: source.canvas,
+      status: "draft"
+    })
+    .select("*")
+    .single();
+  if (error || !created) {
+    console.error("Failed to fork design", error);
+    throw new AppError(500, "INTERNAL_ERROR", "Failed to fork design");
+  }
+  const copy = created as unknown as DesignRow;
+
+  // Копіюємо прив'язки файлів, щоб макет копії лишався валідним (див. inheritedFileIds).
+  const { data: sourceFiles } = await admin
+    .from("design_files")
+    .select("file_id,role")
+    .eq("design_id", source.id)
+    .eq("role", "artwork");
+  const artwork = (sourceFiles ?? []) as unknown as Array<{ file_id: string; role: string }>;
+  if (artwork.length > 0) {
+    await admin.from("design_files").insert(
+      artwork.map((file) => ({ design_id: copy.id, file_id: file.file_id, role: file.role }))
+    );
+  }
+
+  const { error: counterError } = await admin.rpc("increment_design_copies_count", {
+    p_design_id: source.id
+  });
+  if (counterError) {
+    console.error("Failed to increment design copies count", counterError);
+  }
+
+  const mapped = await mapDesigns(admin, [copy]);
+  return c.json(mapped[0], 201);
+});
+
+async function loadDesignForOwnerOrStaff(
+  c: Context<AppEnv>,
+  admin: SupabaseClient
+): Promise<DesignRow> {
+  const design = await loadDesign(admin, c.req.param("designId") ?? "");
+  if (!design) {
+    throw new AppError(404, "NOT_FOUND", "Дизайн не знайдено");
+  }
+  const user = c.get("user");
+  if (design.author_id !== user.id && !staffRole(user.role)) {
+    throw new AppError(403, "FORBIDDEN", "Недостатньо прав для цього дизайну");
+  }
+  return design;
+}
+
+designs.get("/designs/:designId/versions", requireAuth, async (c) => {
+  const parsed = pageQuery.safeParse(c.req.query());
+  if (!parsed.success) {
+    throw new AppError(422, "VALIDATION_ERROR", "Invalid pagination query");
+  }
+  const { page, limit } = parsed.data;
+  const admin = adminClient(c.env);
+  const design = await loadDesignForOwnerOrStaff(c, admin);
+  const from = (page - 1) * limit;
+
+  const { data, error, count } = await admin
+    .from("design_versions")
+    .select("*", { count: "exact" })
+    .eq("design_id", design.id)
+    .order("version_number", { ascending: false })
+    .range(from, from + limit - 1);
+  if (error) {
+    console.error("Failed to list design versions", error);
+    throw new AppError(500, "INTERNAL_ERROR", "Failed to list design versions");
+  }
+
+  const rows = (data ?? []) as unknown as Array<{
+    id: string;
+    design_id: string;
+    version_number: number;
+    source: string;
+    status: string;
+    base_product_id: string;
+    print_area_id: string;
+    author_bonus_percent: number | string;
+    canvas: CanvasInput;
+    rights_confirmed_at: string | null;
+    rights_document_version: string | null;
+    rejection_reason: string | null;
+    published_at: string | null;
+    created_at: string;
+  }>;
+  const total = count ?? 0;
+
+  return c.json({
+    items: rows.map((row) => ({
+      id: row.id,
+      designId: row.design_id,
+      versionNumber: row.version_number,
+      source: row.source,
+      status: row.status,
+      baseProductId: row.base_product_id,
+      printAreaId: row.print_area_id,
+      authorBonusPercent: Number(row.author_bonus_percent),
+      previewUrl: null,
+      canvas: row.canvas,
+      rightsConfirmedAt: row.rights_confirmed_at,
+      rightsDocumentVersion: row.rights_document_version,
+      rejectionReason: row.rejection_reason,
+      publishedAt: row.published_at,
+      createdAt: row.created_at
+    })),
+    page,
+    limit,
+    total,
+    hasMore: from + rows.length < total
+  });
+});
+
+designs.get("/designs/:designId/stats", requireAuth, async (c) => {
+  const admin = adminClient(c.env);
+  const design = await loadDesignForOwnerOrStaff(c, admin);
+
+  const since = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString();
+  const [bonuses, recent] = await Promise.all([
+    admin.from("author_bonuses").select("amount_minor,status").eq("design_id", design.id),
+    admin
+      .from("order_items")
+      .select("id", { count: "exact", head: true })
+      .eq("design_id", design.id)
+      .gte("created_at", since)
+  ]);
+  if (bonuses.error || recent.error) {
+    console.error("Failed to load design stats", bonuses.error ?? recent.error);
+    throw new AppError(500, "INTERNAL_ERROR", "Failed to load design stats");
+  }
+
+  const rows = (bonuses.data ?? []) as unknown as Array<{ amount_minor: number; status: string }>;
+  const sum = (status: string) =>
+    rows.filter((row) => row.status === status).reduce((total, row) => total + row.amount_minor, 0);
+
+  return c.json({
+    designId: design.id,
+    views: Number(design.view_count),
+    orders: Number(design.order_count),
+    copies: Number(design.copies_count),
+    bonusAccruedMinor: sum("accrued"),
+    bonusPaidMinor: sum("paid"),
+    last30DaysOrders: recent.count ?? 0
+  });
+});
+
+designs.post("/designs/:designId/reports", requireAuth, async (c) => {
+  const body = await parseJson(c, reportSchema);
+  const user = c.get("user");
+  const admin = adminClient(c.env);
+
+  const design = await loadDesign(admin, c.req.param("designId") ?? "");
+  // Скаржитися можна лише на опублікований дизайн: інших статусів публіка не бачить.
+  if (!design || design.status !== "published") {
+    throw new AppError(404, "NOT_FOUND", "Дизайн не знайдено");
+  }
+
+  const { count, error: duplicateError } = await admin
+    .from("design_reports")
+    .select("id", { count: "exact", head: true })
+    .eq("design_id", design.id)
+    .eq("reporter_id", user.id)
+    .in("status", ["open", "reviewing"]);
+  if (duplicateError) {
+    console.error("Failed to check duplicate report", duplicateError);
+    throw new AppError(500, "INTERNAL_ERROR", "Failed to create report");
+  }
+  if ((count ?? 0) > 0) {
+    throw new AppError(409, "CONFLICT", "Ви вже подали скаргу на цей дизайн");
+  }
+
+  const { data, error } = await admin
+    .from("design_reports")
+    .insert({
+      design_id: design.id,
+      reporter_id: user.id,
+      reason: body.reason,
+      details: body.details ?? null
+    })
+    .select("*")
+    .single();
+  if (error || !data) {
+    console.error("Failed to create design report", error);
+    throw new AppError(500, "INTERNAL_ERROR", "Failed to create report");
+  }
+
+  return c.json(
+    mapReport(data as unknown as ReportRow, {
+      designTitle: design.title,
+      reporterName: user.fullName
+    }),
+    201
+  );
 });

@@ -1,6 +1,14 @@
 import { Hono } from "hono";
 import { z } from "zod";
 import type { AppEnv } from "../env";
+import { DEFAULT_DUE_IN_DAYS, INVOICE_COLUMNS, mapInvoice, type InvoiceRow } from "../lib/invoice";
+import {
+  ensureInvoicePdf,
+  insertInvoice,
+  loadCompanyProfile,
+  requireCompanyProfile,
+  type InvoiceOrder
+} from "../lib/invoice-service";
 import { quoteCart, type CartItemInput, type QuotedLine } from "../lib/cart";
 import { AppError } from "../lib/errors";
 import { runIdempotent } from "../lib/idempotency";
@@ -128,19 +136,6 @@ export interface PaymentRow {
   created_at: string;
 }
 
-interface InvoiceRow {
-  id: string;
-  order_id: string;
-  number: string;
-  status: string;
-  total_minor: number;
-  currency: string;
-  issued_at: string;
-  due_at: string;
-  paid_at: string | null;
-  pdf_file_id: string | null;
-}
-
 interface HistoryRow {
   from_status: string | null;
   to_status: string;
@@ -176,21 +171,6 @@ export function mapPayment(row: PaymentRow) {
     failureReason: row.failure_reason,
     paidAt: row.paid_at,
     createdAt: row.created_at
-  };
-}
-
-function mapInvoice(row: InvoiceRow) {
-  return {
-    id: row.id,
-    orderId: row.order_id,
-    number: row.number,
-    status: row.status,
-    totalMinor: row.total_minor,
-    currency: row.currency,
-    issuedAt: row.issued_at,
-    dueAt: row.due_at,
-    paidAt: row.paid_at,
-    pdfUrl: row.pdf_file_id ? `/api/files/${row.pdf_file_id}` : null
   };
 }
 
@@ -392,7 +372,7 @@ async function loadOrder(
       .order("created_at", { ascending: false })
       .limit(1)
       .maybeSingle(),
-    admin.from("invoices").select("*").eq("order_id", order.id).maybeSingle(),
+    admin.from("invoices").select(INVOICE_COLUMNS).eq("order_id", order.id).maybeSingle(),
     admin.from("shipments").select("*").eq("order_id", order.id).maybeSingle(),
     admin
       .from("order_status_history")
@@ -427,6 +407,11 @@ orders.post("/orders", async (c) => {
 
   return runIdempotent(c, "POST /orders", body, async () => {
     const admin = adminClient(c.env);
+    // FR-23: для банківського переказу потрібні реквізити, і перевіряємо їх до резервування залишків.
+    const companyProfile =
+      body.paymentMethod === "bank_transfer"
+        ? requireCompanyProfile(await loadCompanyProfile(admin, user.id))
+        : null;
     const { quote, lines } = await quoteCart(admin, body.items as CartItemInput[], {
       userId: user.id,
       delivery: {
@@ -559,12 +544,29 @@ orders.post("/orders", async (c) => {
         console.error("Failed to write order history", historyError);
       }
 
+      // FR-23: банківський переказ одразу отримує рахунок із терміном 3 дні.
+      let invoice: InvoiceRow | null = null;
+      if (companyProfile) {
+        invoice = await insertInvoice(
+          admin,
+          order as unknown as InvoiceOrder,
+          companyProfile,
+          DEFAULT_DUE_IN_DAYS
+        );
+        invoice.pdf_file_id = await ensureInvoicePdf(
+          admin,
+          c.env,
+          invoice,
+          order as unknown as InvoiceOrder
+        );
+      }
+
       return {
         status: 201 as const,
         body: {
           order: await loadOrder(admin, order.id, user.id),
           payment: null,
-          invoice: null
+          invoice: invoice ? mapInvoice(invoice) : null
         }
       };
     } catch (error) {

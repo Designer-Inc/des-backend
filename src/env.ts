@@ -11,6 +11,12 @@ export interface Env {
   DEMO_MODE?: string;
   APP_ENV?: string;
   LIQPAY_PRIVATE_KEY?: string;
+  // Реквізити отримувача для PDF-рахунка. Задаються всі п'ять або жодного.
+  INVOICE_SELLER_NAME?: string;
+  INVOICE_SELLER_TAX_ID?: string;
+  INVOICE_SELLER_IBAN?: string;
+  INVOICE_SELLER_BANK?: string;
+  INVOICE_SELLER_ADDRESS?: string;
   AUTH_EMAIL_MODE?: "real" | "stub";
 }
 

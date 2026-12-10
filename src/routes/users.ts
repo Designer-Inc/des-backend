@@ -1,6 +1,26 @@
 import { Hono } from "hono";
 import { z } from "zod";
 import type { AppEnv } from "../env";
+import { isLastAdminError } from "../lib/admin-users";
+import { writeAudit } from "../lib/audit";
+import {
+  AUTH_BAN_DURATION,
+  BONUS_COLUMNS,
+  EARNINGS_ITEMS_LIMIT,
+  deletedAuthEmail,
+  mapAuthorStats,
+  mapEarnings,
+  type AuthorStatsRow,
+  type BonusRow
+} from "../lib/author";
+import {
+  COMPANY_PROFILE_COLUMNS,
+  companyInputSchema,
+  companyUpsertRow,
+  mapCompanyProfile,
+  type CompanyProfileRow
+} from "../lib/company";
+import { clearRefreshCookie } from "../lib/cookies";
 import { AppError } from "../lib/errors";
 import { adminClient } from "../lib/supabase";
 import { loadUserProfile } from "../lib/user";
@@ -74,6 +94,108 @@ users.patch("/users/me", async (c) => {
   }
 
   return c.json(await loadUserProfile(admin, user.id));
+});
+
+users.get("/users/me/stats", async (c) => {
+  const { data, error } = await adminClient(c.env).rpc("author_stats", { p_user_id: c.get("user").id });
+  if (error) {
+    console.error("Failed to load author stats", error);
+    throw new AppError(500, "INTERNAL_ERROR", "Failed to load stats");
+  }
+  return c.json(mapAuthorStats(((data ?? []) as AuthorStatsRow[])[0]));
+});
+
+users.get("/users/me/earnings", async (c) => {
+  const admin = adminClient(c.env);
+  const userId = c.get("user").id;
+
+  const [stats, bonuses] = await Promise.all([
+    admin.rpc("author_stats", { p_user_id: userId }),
+    admin
+      .from("author_bonuses")
+      .select(BONUS_COLUMNS)
+      .eq("author_id", userId)
+      .order("created_at", { ascending: false })
+      .limit(EARNINGS_ITEMS_LIMIT)
+  ]);
+  if (stats.error || bonuses.error) {
+    console.error("Failed to load earnings", stats.error ?? bonuses.error);
+    throw new AppError(500, "INTERNAL_ERROR", "Failed to load earnings");
+  }
+  return c.json(
+    mapEarnings(((stats.data ?? []) as AuthorStatsRow[])[0], (bonuses.data ?? []) as unknown as BonusRow[])
+  );
+});
+
+users.get("/users/me/company", async (c) => {
+  const { data, error } = await adminClient(c.env)
+    .from("company_profiles")
+    .select(COMPANY_PROFILE_COLUMNS)
+    .eq("user_id", c.get("user").id)
+    .maybeSingle();
+  if (error) {
+    console.error("Failed to load company profile", error);
+    throw new AppError(500, "INTERNAL_ERROR", "Failed to load company profile");
+  }
+  if (!data) throw new AppError(404, "NOT_FOUND", "Company profile not found");
+  return c.json(mapCompanyProfile(data as unknown as CompanyProfileRow));
+});
+
+users.put("/users/me/company", async (c) => {
+  const input = await parseJson(c, companyInputSchema);
+  const userId = c.get("user").id;
+
+  const { data, error } = await adminClient(c.env)
+    .from("company_profiles")
+    .upsert(companyUpsertRow(userId, input), { onConflict: "user_id" })
+    .select(COMPANY_PROFILE_COLUMNS)
+    .single();
+  if (error || !data) {
+    console.error("Failed to save company profile", error);
+    throw new AppError(500, "INTERNAL_ERROR", "Failed to save company profile");
+  }
+  return c.json(mapCompanyProfile(data as unknown as CompanyProfileRow));
+});
+
+// FR-09: акаунт блокується, профіль знеособлюється (SQL delete_user_account),
+// замовлення й платежі лишаються для бухгалтерії. Після цього вхід у наш API
+// неможливий (loadUserProfile відхиляє статус deleted).
+users.delete("/users/me", async (c) => {
+  const user = c.get("user");
+  const admin = adminClient(c.env);
+
+  const { error } = await admin.rpc("delete_user_account", { p_user_id: user.id });
+  if (error) {
+    if (isLastAdminError(error)) {
+      throw new AppError(409, "CONFLICT", "The last active administrator cannot delete the account");
+    }
+    console.error("Failed to delete account", error);
+    throw new AppError(500, "INTERNAL_ERROR", "Failed to delete account");
+  }
+
+  await writeAudit(admin, {
+    actorId: user.id,
+    action: "user.delete_account",
+    entityType: "user",
+    entityId: user.id,
+    before: { status: user.status },
+    after: { status: "deleted" }
+  });
+
+  // Supabase Auth тримає власну копію email: прибираємо її й забороняємо вхід.
+  // Якщо виклик не вдався, акаунт у нашому API вже закритий, а залишок у Auth
+  // лише логуємо для ручного донесення.
+  const { error: authError } = await admin.auth.admin.updateUserById(user.id, {
+    email: deletedAuthEmail(user.id),
+    email_confirm: true,
+    ban_duration: AUTH_BAN_DURATION
+  });
+  if (authError) {
+    console.error("Failed to scrub Supabase Auth user after account deletion", { userId: user.id, authError });
+  }
+
+  clearRefreshCookie(c);
+  return c.body(null, 202);
 });
 
 users.get("/notifications", async (c) => {

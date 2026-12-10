@@ -439,6 +439,14 @@ orders.post("/orders", async (c) => {
     if (codes.has("DESIGN_NOT_ORDERABLE") || codes.has("DESIGN_UNAVAILABLE")) {
       throw new AppError(409, "DESIGN_NOT_ORDERABLE", "Дизайн не можна замовити");
     }
+    if (codes.has("PERSONALIZATION_MISMATCH")) {
+      const mismatch = quote.warnings.find((warning) => warning.code === "PERSONALIZATION_MISMATCH");
+      throw new AppError(
+        422,
+        "PERSONALIZATION_MISMATCH",
+        mismatch?.message ?? "Список імен не відповідає замовленню"
+      );
+    }
     if (codes.has("DPI_TOO_LOW")) {
       throw new AppError(422, "DPI_TOO_LOW", "Роздільна здатність зображення менша за 72 DPI");
     }

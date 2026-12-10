@@ -2,6 +2,7 @@ import { Hono } from "hono";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { z } from "zod";
 import type { AppEnv } from "../env";
+import { fromBase64, toBase64 } from "../lib/base64";
 import { AppError } from "../lib/errors";
 import { fileUrl } from "../lib/file-url";
 import { imageSize, sniffMime, unsafeSvgReason } from "../lib/image-file";
@@ -93,24 +94,6 @@ function mapFile(env: AppEnv["Bindings"], row: FileRow) {
     lockedAt: row.locked_at,
     createdAt: row.created_at
   };
-}
-
-function toBase64(bytes: Uint8Array): string {
-  let binary = "";
-  const chunk = 0x8000;
-  for (let index = 0; index < bytes.length; index += chunk) {
-    binary += String.fromCharCode(...bytes.subarray(index, index + chunk));
-  }
-  return btoa(binary);
-}
-
-function fromBase64(value: string): Uint8Array {
-  const binary = atob(value);
-  const bytes = new Uint8Array(binary.length);
-  for (let index = 0; index < binary.length; index += 1) {
-    bytes[index] = binary.charCodeAt(index);
-  }
-  return bytes;
 }
 
 async function loadFile(

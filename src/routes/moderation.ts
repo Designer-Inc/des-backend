@@ -5,6 +5,7 @@ import type { AppEnv } from "../env";
 import { canvasDpiInfo, type CanvasImageObject, type FileSize } from "../lib/dpi";
 import { AppError } from "../lib/errors";
 import { runIdempotent } from "../lib/idempotency";
+import { ensurePrintJob } from "../lib/print-jobs";
 import {
   planDesignDecision,
   planOrderDecision,
@@ -536,6 +537,7 @@ moderation.post("/moderation/orders/:orderId/decision", async (c) => {
 
     // Те саме, що й при поверненні з адмінки: платіж, бонуси авторів, лічильники й склад.
     if (plan.toStatus === "refunded") await applyRefund(admin, order.id, c.env);
+    if (plan.toStatus === "in_production") await ensurePrintJob(admin, order.id);
 
     await admin.from("order_status_history").insert({
       order_id: order.id,

@@ -1,5 +1,6 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { AppError } from "./errors";
+import { fileUrl } from "./file-url";
 import { permissionsForRole } from "./permissions";
 import type { PublicUser, UserRow } from "./types";
 
@@ -24,7 +25,7 @@ export function mapUser(row: UserRow): PublicUser {
     role: row.role,
     status: row.status,
     locale: row.locale,
-    avatarUrl: null,
+    avatarUrl: row.avatar_file_id ? fileUrl(row.avatar_file_id) : null,
     permissions: permissionsForRole(row.role),
     createdAt: row.created_at
   };

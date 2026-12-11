@@ -6,10 +6,12 @@ import { AppError } from "../lib/errors";
 import { refundPayment } from "../lib/payment";
 import { runIdempotent } from "../lib/idempotency";
 import { canTransition } from "../lib/order-status";
+import { ensurePrintJob } from "../lib/print-jobs";
 import { createDemoShipment, mapShipment, type ShipmentRow } from "../lib/shipment";
 import { adminClient } from "../lib/supabase";
 import { parseJson } from "../lib/validation";
 import { requireAuth, requireRole } from "../middleware/auth";
+import { applyPaidOrder } from "./payments";
 
 const listQuery = z.object({
   page: z.coerce.number().int().min(1).default(1),
@@ -518,7 +520,7 @@ admin.post("/admin/orders/:orderId/mark-paid", async (c) => {
 
   const { data, error } = await adminDb
     .from("orders")
-    .select("id,status")
+    .select("id,status,user_id,order_number")
     .eq("id", orderId)
     .maybeSingle();
 
@@ -530,7 +532,12 @@ admin.post("/admin/orders/:orderId/mark-paid", async (c) => {
     throw new AppError(404, "NOT_FOUND", "Замовлення не знайдено");
   }
 
-  const current = data as unknown as { id: string; status: string };
+  const current = data as unknown as {
+    id: string;
+    status: string;
+    user_id: string;
+    order_number: string;
+  };
   const { data: updated, error: updateError } = await adminDb
     .from("orders")
     .update({
@@ -562,6 +569,17 @@ admin.post("/admin/orders/:orderId/mark-paid", async (c) => {
     changed_by: actor.id,
     note: body.note
   });
+
+  const { error: invoiceError } = await adminDb
+    .from("invoices")
+    .update({ status: "paid", paid_at: new Date().toISOString() })
+    .eq("order_id", orderId)
+    .eq("status", "issued");
+  if (invoiceError) console.error("Failed to mark invoice paid", invoiceError);
+
+  // Банківський переказ не проходить через card webhook, тому повний набір
+  // побічних ефектів оплати запускаємо тут (PRODUCT_SPEC 5.4).
+  await applyPaidOrder(adminDb, current, null);
 
   return c.json(await loadAdminOrder(adminDb, orderId));
 });
@@ -617,6 +635,9 @@ admin.patch("/admin/orders/:orderId/status", async (c) => {
   }
   if (body.status === "refunded") {
     await applyRefund(adminDb, orderId, c.env);
+  }
+  if (body.status === "in_production") {
+    await ensurePrintJob(adminDb, orderId);
   }
 
   await adminDb.from("order_status_history").insert({

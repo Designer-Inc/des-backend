@@ -4,6 +4,7 @@ import { z } from "zod";
 import type { AppEnv } from "../env";
 import { AppError } from "../lib/errors";
 import { runIdempotent } from "../lib/idempotency";
+import { ensurePrintJob } from "../lib/print-jobs";
 import { decodeLiqPayData, liqpaySignature } from "../lib/liqpay";
 import { createPayment } from "../lib/payment";
 import { adminClient } from "../lib/supabase";
@@ -123,10 +124,16 @@ async function rootAuthorId(
   return author;
 }
 
-async function applyPaidOrder(
+export interface PaidOrder {
+  id: string;
+  user_id: string;
+  order_number: string;
+}
+
+export async function applyPaidOrder(
   admin: SupabaseClient,
-  order: OrderRow,
-  payment: PaymentRow
+  order: PaidOrder,
+  payment: { id: string } | null
 ): Promise<void> {
   const { data: itemData, error: itemError } = await admin
     .from("order_items")
@@ -214,13 +221,7 @@ async function applyPaidOrder(
   }
 
   if (nextStatus === "in_production") {
-    const { error: jobError } = await admin.from("print_jobs").insert({
-      order_id: order.id,
-      status: "queued"
-    });
-    if (jobError && jobError.code !== "23505") {
-      console.error("Failed to queue print job", jobError);
-    }
+    await ensurePrintJob(admin, order.id);
   }
 
   await admin.from("notifications").insert({
@@ -228,7 +229,7 @@ async function applyPaidOrder(
     type: "payment",
     title: "Оплату отримано",
     body: `Замовлення ${order.order_number} оплачено`,
-    data: { orderId: order.id, paymentId: payment.id }
+    data: { orderId: order.id, paymentId: payment?.id ?? null }
   });
 }
 

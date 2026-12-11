@@ -124,10 +124,16 @@ async function rootAuthorId(
   return author;
 }
 
-async function applyPaidOrder(
+export interface PaidOrder {
+  id: string;
+  user_id: string;
+  order_number: string;
+}
+
+export async function applyPaidOrder(
   admin: SupabaseClient,
-  order: OrderRow,
-  payment: PaymentRow
+  order: PaidOrder,
+  payment: { id: string } | null
 ): Promise<void> {
   const { data: itemData, error: itemError } = await admin
     .from("order_items")
@@ -223,7 +229,7 @@ async function applyPaidOrder(
     type: "payment",
     title: "Оплату отримано",
     body: `Замовлення ${order.order_number} оплачено`,
-    data: { orderId: order.id, paymentId: payment.id }
+    data: { orderId: order.id, paymentId: payment?.id ?? null }
   });
 }
 

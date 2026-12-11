@@ -23,7 +23,8 @@ const uploadSchema = z.object({
     "personalization_list",
     "print_file",
     "product_image",
-    "preview"
+    "preview",
+    "avatar"
   ]),
   filename: z.string().min(1).max(255),
   mimeType: z.string().min(3).max(100),
@@ -41,7 +42,8 @@ const filesQuery = z.object({
       "personalization_list",
       "print_file",
       "product_image",
-      "preview"
+      "preview",
+      "avatar"
     ])
     .optional()
 });
@@ -74,6 +76,7 @@ function allowedMime(kind: string, mime: string): boolean {
   if (kind === "personalization_list") return LIST_MIME_TYPES.includes(mime);
   if (kind === "artwork") return ["image/png", "image/jpeg", "image/svg+xml"].includes(mime);
   if (kind === "vector") return ["application/pdf", "application/postscript"].includes(mime);
+  if (kind === "avatar") return mime.startsWith("image/");
   return mime.startsWith("image/") || mime === "application/pdf";
 }
 

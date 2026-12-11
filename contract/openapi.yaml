@@ -1,4 +1,4 @@
-# Synced from des-docs@contract-v1.1.2. Do not edit. Update des-docs first.
+# Synced from des-docs@contract-v1.2.1. Do not edit. Update des-docs first.
 openapi: 3.0.3
 info:
   title: «Дизайнер» API
@@ -917,6 +917,23 @@ paths:
           $ref: '#/components/responses/UnprocessableEntity'
 
   /files/{fileId}:
+    get:
+      tags: [Uploads]
+      operationId: downloadFile
+      summary: Отримати вміст файлу
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/FileId'
+      responses:
+        '200':
+          description: Вміст файлу
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        '404':
+          $ref: '#/components/responses/NotFound'
     delete:
       tags: [Uploads]
       operationId: deleteFile
@@ -954,6 +971,26 @@ paths:
           $ref: '#/components/responses/Conflict'
         '422':
           $ref: '#/components/responses/UnprocessableEntity'
+
+  /delivery/methods:
+    get:
+      tags: [Delivery]
+      operationId: listDeliveryMethods
+      summary: Способи доставки
+      security: []
+      responses:
+        '200':
+          description: Способи доставки
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/DeliveryMethod'
 
   /delivery/cities:
     get:
@@ -2815,6 +2852,7 @@ components:
             - print_file
             - product_image
             - preview
+            - avatar
         filename:
           type: string
           minLength: 1
@@ -4285,6 +4323,25 @@ components:
         estimatedDaysMax:
           type: integer
           nullable: true
+
+    DeliveryMethod:
+      type: object
+      required: [id, name, priceMinor, estimatedDaysMin, estimatedDaysMax, currency]
+      properties:
+        id:
+          type: string
+          enum: [branch, parcel_locker, courier]
+        name:
+          type: string
+        priceMinor:
+          type: integer
+        estimatedDaysMin:
+          type: integer
+        estimatedDaysMax:
+          type: integer
+        currency:
+          type: string
+          enum: [UAH]
 
     DeliveryCity:
       type: object

@@ -16,17 +16,18 @@ Hono API на Cloudflare Workers для проєкту «Дизайнер». Д�
 
 ## Що вже працює
 
-- `GET /health` з перевіркою Supabase.
-- `GET /config` з 5 шрифтами, лімітами, кольорами, версіями текстів.
-- `GET /categories` з Supabase.
-- `GET /products` і `/products/:productId` з категорією, варіантами, зонами друку та знижками.
-- `POST /auth/register`, `/auth/login`, `/auth/refresh`, `/auth/logout`.
-- `POST /auth/password/forgot`, `/auth/password/reset`, `/auth/email/verify`.
-- `POST /auth/oauth/google`.
-- `GET /auth/me` з JWT, роллю та permissions.
-- Єдина форма помилок, request id, CORS, secure headers.
+- Каталог, товари, дизайни, пошук, категорії, публічні файли.
+- Реєстрація, вхід, refresh, OAuth Google, відновлення пароля, профіль і аватар.
+- Конструктор: чернетки, публікація, fork, версії, скарги, DPI, межі зони друку.
+- Кошик, quote, знижки, замовлення, картковий платіж через провайдера, банківський рахунок, історія, скасування.
+- B2B: реквізити, рахунок PDF, список імен, пробний зразок, векторні файли.
+- Модерація дизайнів, замовлень і скарг.
+- Адмінка: каталог, замовлення, друк, користувачі, аудит, дашборд.
+- Print jobs створюються автоматично при переході в `in_production`; драйвер друку лишається stub.
+- Cron скасовує неоплачені карткові й прострочені банківські замовлення.
+- Публічні GET кешуються з ETag; є єдина форма помилок, request id, CORS і secure headers.
 
-Решта endpoint-ів описана в `des-docs/openapi.yaml`. Модулі-заготовки лежать у `src/routes/`, див. `src/routes/README.md`.
+Повний контракт: `des-docs/openapi.yaml`. Заглушки сторонніх сервісів: `PAYMENT_PROVIDER`, `DELIVERY_PROVIDER`, `EMAIL_PROVIDER`, `PRINT_RENDERER`.
 
 ## Frontend
 
@@ -170,6 +171,10 @@ bunx wrangler secret put SUPABASE_SERVICE_ROLE_KEY
 | `COOKIE_SECURE` | `false` на localhost, `true` на HTTPS |
 | `COOKIE_PATH` | Шлях refresh-cookie; у production `/` для same-origin `/api/auth/*` |
 | `DEMO_MODE` | `true` для dev-заглушок |
+| `PAYMENT_PROVIDER` | `stub` або `liqpay`. Stub віддає dev-сторінку лише при `DEMO_MODE=true` |
+| `LIQPAY_PUBLIC_KEY`, `LIQPAY_PRIVATE_KEY` | Ключі LiqPay для checkout і refund |
+| `EMAIL_PROVIDER` | `console` або `resend` |
+| `RESEND_API_KEY`, `EMAIL_FROM` | Ключ і відправник Resend |
 | `INVOICE_SELLER_NAME`, `INVOICE_SELLER_TAX_ID`, `INVOICE_SELLER_IBAN`, `INVOICE_SELLER_BANK`, `INVOICE_SELLER_ADDRESS` | Реквізити отримувача в PDF-рахунку. Задайте всі п'ять: якщо хоч одного немає, у PDF буде примітка замість реквізитів |
 
 `.dev.vars` не комітиться. У production:
@@ -191,7 +196,7 @@ wrangler secret put SUPABASE_SERVICE_ROLE_KEY
 ## Контракт
 
 - `contract/openapi.yaml`, `contract/schema.sql` і `contract/seed.sql` це синхронізовані копії з `des-docs`.
-- Поточна версія: `contract-v1.1.2`.
+- Поточна версія: `contract-v1.2.1`.
 - Не редагуйте їх вручну.
 - Оновлення: зміна в `des-docs`, tag, потім `scripts/sync-contract.sh contract-vX.Y.Z`.
 - Якщо `des-docs` лежить в іншому місці, задайте `DES_DOCS_PATH`.

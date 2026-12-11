@@ -11,8 +11,10 @@ import { adminClient } from "../lib/supabase";
 import { parseJson } from "../lib/validation";
 import { requireAuth } from "../middleware/auth";
 
-const MAX_ARTWORK = 10 * 1024 * 1024;
+const MAX_ARTWORK = 20 * 1024 * 1024;
 const MAX_VECTOR = 50 * 1024 * 1024;
+const MAX_LIST = 5 * 1024 * 1024;
+const MAX_PRINT = 200 * 1024 * 1024;
 const MAX_OTHER = 20 * 1024 * 1024;
 
 const uploadSchema = z.object({
@@ -64,9 +66,11 @@ interface FileRow {
   created_at: string;
 }
 
-function maxBytes(kind: string): number {
+export function maxBytes(kind: string): number {
   if (kind === "artwork") return MAX_ARTWORK;
   if (kind === "vector") return MAX_VECTOR;
+  if (kind === "personalization_list") return MAX_LIST;
+  if (kind === "print_file") return MAX_PRINT;
   return MAX_OTHER;
 }
 

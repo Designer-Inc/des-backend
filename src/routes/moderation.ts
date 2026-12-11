@@ -535,7 +535,7 @@ moderation.post("/moderation/orders/:orderId/decision", async (c) => {
     }
 
     // Те саме, що й при поверненні з адмінки: платіж, бонуси авторів, лічильники й склад.
-    if (plan.toStatus === "refunded") await applyRefund(admin, order.id);
+    if (plan.toStatus === "refunded") await applyRefund(admin, order.id, c.env);
 
     await admin.from("order_status_history").insert({
       order_id: order.id,

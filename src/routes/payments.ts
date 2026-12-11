@@ -313,7 +313,7 @@ payments.post("/orders/:orderId/payment", async (c) => {
   return runIdempotent(c, "POST /orders/{id}/payment", parsed.data, async () => {
     const { data: orderData, error: orderError } = await admin
       .from("orders")
-      .select("id,status,payment_method,total_minor,currency")
+      .select("id,order_number,status,payment_method,total_minor,currency")
       .eq("id", orderId)
       .eq("user_id", user.id)
       .maybeSingle();
@@ -327,6 +327,7 @@ payments.post("/orders/:orderId/payment", async (c) => {
     }
     const order = orderData as unknown as {
       id: string;
+      order_number: string;
       status: string;
       payment_method: string;
       total_minor: number;
@@ -379,18 +380,24 @@ payments.post("/orders/:orderId/payment", async (c) => {
       return { status: 201 as const, body: mapPayment(data as unknown as PaymentRow) };
     }
 
-    const created = createPayment(c.env);
+    const created = await createPayment(c.env, {
+      orderId: order.id,
+      orderNumber: order.order_number,
+      amountMinor: order.total_minor,
+      currency: order.currency,
+      description: `Замовлення ${order.order_number}`
+    });
     const { data, error } = await admin
       .from("payments")
       .insert({
         id: created.paymentId,
         order_id: order.id,
-        provider: "liqpay",
+        provider: created.provider,
         method: "card",
         status: "pending",
         amount_minor: order.total_minor,
         currency: order.currency,
-        provider_transaction_id: `stub-${created.paymentId}`,
+        provider_transaction_id: created.transactionId,
         provider_payment_url: created.paymentUrl
       })
       .select("*")

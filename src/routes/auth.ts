@@ -13,6 +13,7 @@ import { adminClient, anonClient } from "../lib/supabase";
 import { loadUserProfile } from "../lib/user";
 import { parseJson } from "../lib/validation";
 import { requireAuth } from "../middleware/auth";
+import { clientIp, rateLimit } from "../middleware/rate-limit";
 
 const localeSchema = z.enum(["uk", "en"]);
 const passwordSchema = z
@@ -80,7 +81,10 @@ async function sessionPayload(
 
 export const auth = new Hono<AppEnv>();
 
-auth.post("/auth/register", async (c) => {
+auth.post(
+  "/auth/register",
+  rateLimit({ key: (c) => `auth:register:${clientIp(c)}`, limit: 10, windowSeconds: 60 }),
+  async (c) => {
   const body = await parseJson(c, registerSchema);
   const anon = anonClient(c.env);
 
@@ -165,9 +169,13 @@ auth.post("/auth/register", async (c) => {
     },
     201
   );
-});
+  }
+);
 
-auth.post("/auth/login", async (c) => {
+auth.post(
+  "/auth/login",
+  rateLimit({ key: (c) => `auth:login:${clientIp(c)}`, limit: 10, windowSeconds: 60 }),
+  async (c) => {
   const body = await parseJson(c, loginSchema);
   const anon = anonClient(c.env);
 
@@ -181,7 +189,8 @@ auth.post("/auth/login", async (c) => {
   }
 
   return c.json(await sessionPayload(c, data.user.id, data.session));
-});
+  }
+);
 
 auth.post("/auth/refresh", async (c) => {
   const refreshToken = readRefreshCookie(c);
@@ -220,7 +229,10 @@ auth.post("/auth/logout", async (c) => {
   return c.body(null, 204);
 });
 
-auth.post("/auth/password/forgot", async (c) => {
+auth.post(
+  "/auth/password/forgot",
+  rateLimit({ key: (c) => `auth:forgot:${clientIp(c)}`, limit: 10, windowSeconds: 60 }),
+  async (c) => {
   const body = await parseJson(c, forgotSchema);
 
   const { error } = await anonClient(c.env).auth.resetPasswordForEmail(
@@ -233,7 +245,8 @@ auth.post("/auth/password/forgot", async (c) => {
   }
 
   return c.body(null, 204);
-});
+  }
+);
 
 auth.post("/auth/password/reset", async (c) => {
   const body = await parseJson(c, resetSchema);

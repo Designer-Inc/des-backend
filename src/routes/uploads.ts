@@ -10,6 +10,7 @@ import { detectListFormat, LIST_MIME_TYPES } from "../lib/personalization";
 import { adminClient } from "../lib/supabase";
 import { parseJson } from "../lib/validation";
 import { requireAuth } from "../middleware/auth";
+import { consume } from "../middleware/rate-limit";
 
 const MAX_ARTWORK = 20 * 1024 * 1024;
 const MAX_VECTOR = 50 * 1024 * 1024;
@@ -132,6 +133,10 @@ uploads.post("/uploads", requireAuth, async (c) => {
   const body = await parseJson(c, uploadSchema);
   const user = c.get("user");
 
+  if (!consume(`upload:${user.id}`, 20, 3600)) {
+    c.header("Retry-After", "3600");
+    throw new AppError(429, "RATE_LIMITED", "Забагато завантажень. Спробуйте пізніше");
+  }
   if (body.sizeBytes > maxBytes(body.kind)) {
     throw new AppError(413, "PAYLOAD_TOO_LARGE", "Файл завеликий для цього типу");
   }

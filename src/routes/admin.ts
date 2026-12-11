@@ -1,8 +1,9 @@
 import { Hono } from "hono";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { z } from "zod";
-import type { AppEnv } from "../env";
+import type { AppEnv, Env } from "../env";
 import { AppError } from "../lib/errors";
+import { refundPayment } from "../lib/payment";
 import { runIdempotent } from "../lib/idempotency";
 import { canTransition } from "../lib/order-status";
 import { ensurePrintJob } from "../lib/print-jobs";
@@ -385,8 +386,29 @@ async function releaseOrderStock(admin: SupabaseClient, orderId: string) {
  * shortcut: the demo provider has no money to return, so the refund is a local
  * status change; the LiqPay `refund` call belongs here with sandbox keys.
  */
-export async function applyRefund(admin: SupabaseClient, orderId: string) {
+export async function applyRefund(admin: SupabaseClient, orderId: string, env?: Env) {
   const now = new Date().toISOString();
+  const { data: successful } = await admin
+    .from("payments")
+    .select("provider,provider_transaction_id,amount_minor,currency")
+    .eq("order_id", orderId)
+    .eq("status", "success");
+  if (env) {
+    for (const payment of (successful ?? []) as Array<{
+      provider: string;
+      provider_transaction_id: string | null;
+      amount_minor: number;
+      currency: string;
+    }>) {
+      try {
+        await refundPayment(env, payment);
+      } catch (refundError) {
+        // Статус замовлення вже змінено; збій провайдера лишаємо в лозі для ручного доопрацювання.
+        console.error("Payment provider refund failed", refundError);
+      }
+    }
+  }
+
   const { error: paymentError } = await admin
     .from("payments")
     .update({ status: "refunded", refunded_at: now })
@@ -612,7 +634,7 @@ admin.patch("/admin/orders/:orderId/status", async (c) => {
     await releaseOrderStock(adminDb, orderId);
   }
   if (body.status === "refunded") {
-    await applyRefund(adminDb, orderId);
+    await applyRefund(adminDb, orderId, c.env);
   }
   if (body.status === "in_production") {
     await ensurePrintJob(adminDb, orderId);
@@ -800,7 +822,7 @@ admin.post("/admin/orders/:orderId/refund", async (c) => {
       );
     }
 
-    await applyRefund(adminDb, order.id);
+    await applyRefund(adminDb, order.id, c.env);
 
     await adminDb.from("order_status_history").insert({
       order_id: order.id,

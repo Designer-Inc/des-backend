@@ -3,6 +3,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { z } from "zod";
 import type { AppEnv } from "../env";
 import { validateCanvas, type CanvasInput } from "../lib/design-canvas";
+import { lockCanvasFiles } from "../lib/file-locks";
 import {
   assertPublishable,
   forkedTitle,
@@ -466,17 +467,22 @@ designs.get("/designs/:designId", async (c) => {
   }
 
   const design = data as unknown as DesignRow;
+  const viewerId = await optionalUserId(c);
+  const viewer = viewerId ? await loadUserProfile(admin, viewerId) : null;
+
   if (design.status !== "published") {
-    const userId = await optionalUserId(c);
-    if (!userId) {
+    if (!viewerId) {
       throw new AppError(404, "NOT_FOUND", "Дизайн не знайдено");
     }
-    if (userId !== design.author_id) {
-      const user = await loadUserProfile(admin, userId);
-      if (!["moderator", "admin", "super_admin"].includes(user.role)) {
-        throw new AppError(404, "NOT_FOUND", "Дизайн не знайдено");
-      }
+    if (viewerId !== design.author_id && !(viewer && staffRole(viewer.role))) {
+      throw new AppError(404, "NOT_FOUND", "Дизайн не знайдено");
     }
+  } else if (viewerId !== design.author_id && !(viewer && staffRole(viewer.role))) {
+    // FR-04: публічний перегляд рахується, власник і персонал свої перегляди не додають.
+    const { error: viewError } = await admin.rpc("increment_design_view_count", {
+      p_design_id: design.id
+    });
+    if (viewError) console.error("Failed to increment design view count", viewError);
   }
 
   const mapped = await mapDesigns(admin, [design]);
@@ -637,6 +643,7 @@ designs.post("/designs/:designId/publish", requireAuth, async (c) => {
     throw new AppError(500, "INTERNAL_ERROR", "Failed to publish design");
   }
   const versionId = (version as unknown as { id: string }).id;
+  await lockCanvasFiles(admin, design.canvas);
 
   // Умовне оновлення: якщо статус змінився між перевіркою й записом, відкочуємо версію.
   const { data: updated, error: updateError } = await admin

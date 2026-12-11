@@ -11,6 +11,7 @@ import {
 } from "../lib/invoice-service";
 import { quoteCart, type CartItemInput, type QuotedLine } from "../lib/cart";
 import { AppError } from "../lib/errors";
+import { lockCanvasFiles } from "../lib/file-locks";
 import { runIdempotent } from "../lib/idempotency";
 import { discountMinor } from "../lib/pricing";
 import { mapShipment, type ShipmentRow } from "../lib/shipment";
@@ -335,6 +336,7 @@ async function createSnapshot(
     throw new AppError(500, "INTERNAL_ERROR", "Failed to snapshot design");
   }
 
+  await lockCanvasFiles(admin, source.canvas as { objects?: Array<{ fileId?: string }> });
   return (data as unknown as { id: string }).id;
 }
 

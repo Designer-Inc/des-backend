@@ -49,4 +49,43 @@ describe("design canvas validation", () => {
     expect(errors.join(" ")).toContain("at most 20");
     expect(errors.join(" ")).toContain("widthMm");
   });
+
+  it("rejects an object outside the rotated print area", () => {
+    const errors = validateCanvas(
+      {
+        ...base,
+        objects: [
+          {
+            type: "textbox",
+            fontFamily: "inter",
+            text: "Hello",
+            left: 1100,
+            top: 10,
+            width: 200,
+            height: 100,
+            scaleX: 1,
+            scaleY: 1,
+            angle: 45
+          }
+        ]
+      },
+      area
+    );
+    expect(errors.join(" ")).toContain("outside the print area");
+  });
+
+  it("rejects empty and overlong text", () => {
+    const errors = validateCanvas(
+      {
+        ...base,
+        objects: [
+          { type: "textbox", fontFamily: "inter", text: "   " },
+          { type: "textbox", fontFamily: "inter", text: "x".repeat(101) }
+        ]
+      },
+      area
+    );
+    expect(errors.join(" ")).toContain("text is empty");
+    expect(errors.join(" ")).toContain("longer than 100");
+  });
 });

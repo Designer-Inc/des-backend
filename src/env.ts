@@ -20,6 +20,9 @@ export interface Env {
   INVOICE_SELLER_BANK?: string;
   INVOICE_SELLER_ADDRESS?: string;
   AUTH_EMAIL_MODE?: "real" | "stub";
+  EMAIL_PROVIDER?: "console" | "resend";
+  RESEND_API_KEY?: string;
+  EMAIL_FROM?: string;
 }
 
 export type AppEnv = {

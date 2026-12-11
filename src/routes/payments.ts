@@ -2,6 +2,7 @@ import { Hono } from "hono";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { z } from "zod";
 import type { AppEnv } from "../env";
+import { sendUserEmail } from "../lib/email";
 import { AppError } from "../lib/errors";
 import { runIdempotent } from "../lib/idempotency";
 import { ensurePrintJob } from "../lib/print-jobs";
@@ -44,6 +45,7 @@ interface OrderRow {
   id: string;
   order_number: string;
   user_id: string;
+  customer_email: string;
   status: string;
   payment_method: string;
   total_minor: number;
@@ -128,12 +130,14 @@ export interface PaidOrder {
   id: string;
   user_id: string;
   order_number: string;
+  customer_email?: string;
 }
 
 export async function applyPaidOrder(
   admin: SupabaseClient,
   order: PaidOrder,
-  payment: { id: string } | null
+  payment: { id: string } | null,
+  env?: AppEnv["Bindings"]
 ): Promise<void> {
   const { data: itemData, error: itemError } = await admin
     .from("order_items")
@@ -231,13 +235,19 @@ export async function applyPaidOrder(
     body: `Замовлення ${order.order_number} оплачено`,
     data: { orderId: order.id, paymentId: payment?.id ?? null }
   });
+  if (env && order.customer_email) {
+    await sendUserEmail(admin, env, order.user_id, "order_paid", {
+      orderNumber: order.order_number
+    });
+  }
 }
 
 async function settlePayment(
   admin: SupabaseClient,
   paymentId: string,
   status: "success" | "failed",
-  amountMinor?: number
+  amountMinor?: number,
+  env?: AppEnv["Bindings"]
 ): Promise<void> {
   const payment = await loadPayment(admin, paymentId);
 
@@ -259,7 +269,7 @@ async function settlePayment(
 
   const { data: orderData, error: orderError } = await admin
     .from("orders")
-    .select("id,order_number,user_id,status,payment_method,total_minor,currency")
+    .select("id,order_number,user_id,customer_email,status,payment_method,total_minor,currency")
     .eq("id", payment.order_id)
     .maybeSingle();
 
@@ -285,7 +295,7 @@ async function settlePayment(
   }
 
   if (status === "success") {
-    await applyPaidOrder(admin, order, payment);
+    await applyPaidOrder(admin, order, payment, env);
   }
 }
 
@@ -449,7 +459,7 @@ payments.post("/dev/payments/:paymentId/complete", async (c) => {
     throw new AppError(404, "NOT_FOUND", "Not found");
   }
   const body = await parseJson(c, devCompleteSchema);
-  await settlePayment(adminClient(c.env), c.req.param("paymentId"), body.status);
+  await settlePayment(adminClient(c.env), c.req.param("paymentId"), body.status, undefined, c.env);
   return c.json({ ok: true });
 });
 
@@ -460,7 +470,8 @@ async function processWebhook(
   eventId: string,
   payload: unknown,
   status: "success" | "failed",
-  amountMinor?: number
+  amountMinor?: number,
+  env?: AppEnv["Bindings"]
 ): Promise<Response> {
   const { error: eventError } = await admin.from("payment_events").insert({
     payment_id: paymentId,
@@ -477,7 +488,7 @@ async function processWebhook(
   }
 
   try {
-    await settlePayment(admin, paymentId, status, amountMinor);
+    await settlePayment(admin, paymentId, status, amountMinor, env);
     await admin
       .from("payment_events")
       .update({ status: "processed", processed_at: new Date().toISOString() })
@@ -565,7 +576,8 @@ payments.post("/webhooks/payments/:provider", async (c) => {
       callback.eventId,
       callback,
       callback.status,
-      callback.amountMinor
+      callback.amountMinor,
+      c.env
     );
   }
 
@@ -584,6 +596,7 @@ payments.post("/webhooks/payments/:provider", async (c) => {
     body.eventId,
     body,
     body.status,
-    body.amountMinor
+    body.amountMinor,
+    c.env
   );
 });

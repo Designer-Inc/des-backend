@@ -15,3 +15,6 @@ LIQPAY_PUBLIC_KEY=replace-with-sandbox-public-key
 LIQPAY_PRIVATE_KEY=replace-with-sandbox-private-key
 
 AUTH_EMAIL_MODE=stub
+EMAIL_PROVIDER=console
+RESEND_API_KEY=replace-with-resend-key
+EMAIL_FROM=Designer <no-reply@designer.example>

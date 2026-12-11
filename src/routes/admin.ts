@@ -1,15 +1,18 @@
 import { Hono } from "hono";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { z } from "zod";
-import type { AppEnv } from "../env";
+import type { AppEnv, Env } from "../env";
 import { sendUserEmail } from "../lib/email";
 import { AppError } from "../lib/errors";
+import { refundPayment } from "../lib/payment";
 import { runIdempotent } from "../lib/idempotency";
 import { canTransition } from "../lib/order-status";
+import { ensurePrintJob } from "../lib/print-jobs";
 import { createDemoShipment, mapShipment, type ShipmentRow } from "../lib/shipment";
 import { adminClient } from "../lib/supabase";
 import { parseJson } from "../lib/validation";
 import { requireAuth, requireRole } from "../middleware/auth";
+import { applyPaidOrder } from "./payments";
 
 const listQuery = z.object({
   page: z.coerce.number().int().min(1).default(1),
@@ -384,8 +387,29 @@ async function releaseOrderStock(admin: SupabaseClient, orderId: string) {
  * shortcut: the demo provider has no money to return, so the refund is a local
  * status change; the LiqPay `refund` call belongs here with sandbox keys.
  */
-export async function applyRefund(admin: SupabaseClient, orderId: string) {
+export async function applyRefund(admin: SupabaseClient, orderId: string, env?: Env) {
   const now = new Date().toISOString();
+  const { data: successful } = await admin
+    .from("payments")
+    .select("provider,provider_transaction_id,amount_minor,currency")
+    .eq("order_id", orderId)
+    .eq("status", "success");
+  if (env) {
+    for (const payment of (successful ?? []) as Array<{
+      provider: string;
+      provider_transaction_id: string | null;
+      amount_minor: number;
+      currency: string;
+    }>) {
+      try {
+        await refundPayment(env, payment);
+      } catch (refundError) {
+        // Статус замовлення вже змінено; збій провайдера лишаємо в лозі для ручного доопрацювання.
+        console.error("Payment provider refund failed", refundError);
+      }
+    }
+  }
+
   const { error: paymentError } = await admin
     .from("payments")
     .update({ status: "refunded", refunded_at: now })
@@ -497,7 +521,7 @@ admin.post("/admin/orders/:orderId/mark-paid", async (c) => {
 
   const { data, error } = await adminDb
     .from("orders")
-    .select("id,status")
+    .select("id,status,user_id,order_number")
     .eq("id", orderId)
     .maybeSingle();
 
@@ -509,7 +533,12 @@ admin.post("/admin/orders/:orderId/mark-paid", async (c) => {
     throw new AppError(404, "NOT_FOUND", "Замовлення не знайдено");
   }
 
-  const current = data as unknown as { id: string; status: string };
+  const current = data as unknown as {
+    id: string;
+    status: string;
+    user_id: string;
+    order_number: string;
+  };
   const { data: updated, error: updateError } = await adminDb
     .from("orders")
     .update({
@@ -541,6 +570,17 @@ admin.post("/admin/orders/:orderId/mark-paid", async (c) => {
     changed_by: actor.id,
     note: body.note
   });
+
+  const { error: invoiceError } = await adminDb
+    .from("invoices")
+    .update({ status: "paid", paid_at: new Date().toISOString() })
+    .eq("order_id", orderId)
+    .eq("status", "issued");
+  if (invoiceError) console.error("Failed to mark invoice paid", invoiceError);
+
+  // Банківський переказ не проходить через card webhook, тому повний набір
+  // побічних ефектів оплати запускаємо тут (PRODUCT_SPEC 5.4).
+  await applyPaidOrder(adminDb, current, null);
 
   return c.json(await loadAdminOrder(adminDb, orderId));
 });
@@ -595,7 +635,10 @@ admin.patch("/admin/orders/:orderId/status", async (c) => {
     await releaseOrderStock(adminDb, orderId);
   }
   if (body.status === "refunded") {
-    await applyRefund(adminDb, orderId);
+    await applyRefund(adminDb, orderId, c.env);
+  }
+  if (body.status === "in_production") {
+    await ensurePrintJob(adminDb, orderId);
   }
 
   await adminDb.from("order_status_history").insert({
@@ -785,7 +828,7 @@ admin.post("/admin/orders/:orderId/refund", async (c) => {
       );
     }
 
-    await applyRefund(adminDb, order.id);
+    await applyRefund(adminDb, order.id, c.env);
 
     await adminDb.from("order_status_history").insert({
       order_id: order.id,

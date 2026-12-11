@@ -38,6 +38,10 @@ describe("empty catalog", () => {
 
     expect(response.status).toBe(200);
     expect(body).toEqual({ items: [], page: 1, limit: 20, total: 0, hasMore: false });
+    expect(response.headers.get("cache-control")).toBe(
+      "public, max-age=60, stale-while-revalidate=300"
+    );
+    expect(response.headers.get("etag")).toBeTruthy();
   });
 
   it("returns an empty category list", async () => {

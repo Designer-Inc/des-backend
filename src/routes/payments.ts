@@ -5,6 +5,7 @@ import type { AppEnv } from "../env";
 import { sendUserEmail } from "../lib/email";
 import { AppError } from "../lib/errors";
 import { runIdempotent } from "../lib/idempotency";
+import { ensurePrintJob } from "../lib/print-jobs";
 import { decodeLiqPayData, liqpaySignature } from "../lib/liqpay";
 import { createPayment } from "../lib/payment";
 import { adminClient } from "../lib/supabase";
@@ -224,13 +225,7 @@ export async function applyPaidOrder(
   }
 
   if (nextStatus === "in_production") {
-    const { error: jobError } = await admin.from("print_jobs").insert({
-      order_id: order.id,
-      status: "queued"
-    });
-    if (jobError && jobError.code !== "23505") {
-      console.error("Failed to queue print job", jobError);
-    }
+    await ensurePrintJob(admin, order.id);
   }
 
   await admin.from("notifications").insert({
@@ -329,7 +324,7 @@ payments.post("/orders/:orderId/payment", async (c) => {
   return runIdempotent(c, "POST /orders/{id}/payment", parsed.data, async () => {
     const { data: orderData, error: orderError } = await admin
       .from("orders")
-      .select("id,status,payment_method,total_minor,currency")
+      .select("id,order_number,status,payment_method,total_minor,currency")
       .eq("id", orderId)
       .eq("user_id", user.id)
       .maybeSingle();
@@ -343,6 +338,7 @@ payments.post("/orders/:orderId/payment", async (c) => {
     }
     const order = orderData as unknown as {
       id: string;
+      order_number: string;
       status: string;
       payment_method: string;
       total_minor: number;
@@ -395,18 +391,24 @@ payments.post("/orders/:orderId/payment", async (c) => {
       return { status: 201 as const, body: mapPayment(data as unknown as PaymentRow) };
     }
 
-    const created = createPayment(c.env);
+    const created = await createPayment(c.env, {
+      orderId: order.id,
+      orderNumber: order.order_number,
+      amountMinor: order.total_minor,
+      currency: order.currency,
+      description: `Замовлення ${order.order_number}`
+    });
     const { data, error } = await admin
       .from("payments")
       .insert({
         id: created.paymentId,
         order_id: order.id,
-        provider: "liqpay",
+        provider: created.provider,
         method: "card",
         status: "pending",
         amount_minor: order.total_minor,
         currency: order.currency,
-        provider_transaction_id: `stub-${created.paymentId}`,
+        provider_transaction_id: created.transactionId,
         provider_payment_url: created.paymentUrl
       })
       .select("*")

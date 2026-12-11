@@ -7,6 +7,9 @@ routes = [
   { pattern = "api.designer.r0ma.top", custom_domain = true }
 ]
 
+[triggers]
+crons = ["*/10 * * * *"]
+
 [vars]
 APP_ENV = "production"
 APP_ORIGIN = "https://designer.r0ma.top"

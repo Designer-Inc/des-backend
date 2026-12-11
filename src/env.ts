@@ -10,6 +10,8 @@ export interface Env {
   COOKIE_PATH?: string;
   DEMO_MODE?: string;
   APP_ENV?: string;
+  PAYMENT_PROVIDER?: "stub" | "liqpay";
+  LIQPAY_PUBLIC_KEY?: string;
   LIQPAY_PRIVATE_KEY?: string;
   // Реквізити отримувача для PDF-рахунка. Задаються всі п'ять або жодного.
   INVOICE_SELLER_NAME?: string;

@@ -4,6 +4,7 @@ import { z } from "zod";
 import type { AppEnv } from "../env";
 import { AppError } from "../lib/errors";
 import { runIdempotent } from "../lib/idempotency";
+import { ensurePrintJob } from "../lib/print-jobs";
 import { decodeLiqPayData, liqpaySignature } from "../lib/liqpay";
 import { createPayment } from "../lib/payment";
 import { adminClient } from "../lib/supabase";
@@ -220,13 +221,7 @@ export async function applyPaidOrder(
   }
 
   if (nextStatus === "in_production") {
-    const { error: jobError } = await admin.from("print_jobs").insert({
-      order_id: order.id,
-      status: "queued"
-    });
-    if (jobError && jobError.code !== "23505") {
-      console.error("Failed to queue print job", jobError);
-    }
+    await ensurePrintJob(admin, order.id);
   }
 
   await admin.from("notifications").insert({

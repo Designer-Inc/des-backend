@@ -5,6 +5,7 @@ import type { AppEnv } from "../env";
 import { AppError } from "../lib/errors";
 import { runIdempotent } from "../lib/idempotency";
 import { canTransition } from "../lib/order-status";
+import { ensurePrintJob } from "../lib/print-jobs";
 import { createDemoShipment, mapShipment, type ShipmentRow } from "../lib/shipment";
 import { adminClient } from "../lib/supabase";
 import { parseJson } from "../lib/validation";
@@ -612,6 +613,9 @@ admin.patch("/admin/orders/:orderId/status", async (c) => {
   }
   if (body.status === "refunded") {
     await applyRefund(adminDb, orderId);
+  }
+  if (body.status === "in_production") {
+    await ensurePrintJob(adminDb, orderId);
   }
 
   await adminDb.from("order_status_history").insert({

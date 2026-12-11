@@ -30,7 +30,8 @@ import { requireAuth } from "../middleware/auth";
 const profileSchema = z.object({
   fullName: z.string().trim().min(2).max(120).optional(),
   phone: z.string().trim().max(30).nullish(),
-  locale: z.enum(["uk", "en"]).optional()
+  locale: z.enum(["uk", "en"]).optional(),
+  avatarFileId: z.guid().nullish()
 });
 
 const notificationQuery = z.object({
@@ -82,6 +83,30 @@ users.patch("/users/me", async (c) => {
   if (body.fullName !== undefined) patch.full_name = body.fullName;
   if (body.phone !== undefined) patch.phone = body.phone;
   if (body.locale !== undefined) patch.locale = body.locale;
+  if (body.avatarFileId !== undefined) {
+    if (body.avatarFileId) {
+      const { data, error } = await admin
+        .from("files")
+        .select("id,owner_id,status,kind")
+        .eq("id", body.avatarFileId)
+        .maybeSingle();
+      if (error) {
+        console.error("Failed to load avatar file", error);
+        throw new AppError(500, "INTERNAL_ERROR", "Failed to update profile");
+      }
+      const file = data as unknown as {
+        owner_id: string;
+        status: string;
+        kind: string;
+      } | null;
+      if (!file || file.owner_id !== user.id || file.status !== "ready" || file.kind !== "avatar") {
+        throw new AppError(422, "VALIDATION_ERROR", "Завантажте файл аватара", [
+          { field: "avatarFileId", message: "must be an owned ready avatar file" }
+        ]);
+      }
+    }
+    patch.avatar_file_id = body.avatarFileId;
+  }
 
   if (Object.keys(patch).length === 0) {
     return c.json(user);

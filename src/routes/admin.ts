@@ -2,6 +2,7 @@ import { Hono } from "hono";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { z } from "zod";
 import type { AppEnv } from "../env";
+import { sendUserEmail } from "../lib/email";
 import { AppError } from "../lib/errors";
 import { runIdempotent } from "../lib/idempotency";
 import { canTransition } from "../lib/order-status";
@@ -619,7 +620,7 @@ admin.post("/admin/orders/:orderId/shipment", async (c) => {
   return runIdempotent(c, "POST /admin/orders/{id}/shipment", body, async () => {
     const { data, error } = await adminDb
       .from("orders")
-      .select("id,order_number,user_id,status")
+      .select("id,order_number,user_id,customer_email,status")
       .eq("id", orderId)
       .maybeSingle();
 
@@ -634,6 +635,7 @@ admin.post("/admin/orders/:orderId/shipment", async (c) => {
       id: string;
       order_number: string;
       user_id: string;
+      customer_email: string;
       status: string;
     };
 
@@ -708,6 +710,10 @@ admin.post("/admin/orders/:orderId/shipment", async (c) => {
       title: "Замовлення відправлено",
       body: `Замовлення ${order.order_number} відправлено, ЕН ${shipment.tracking_number}`,
       data: { orderId: order.id, trackingNumber: shipment.tracking_number }
+    });
+    await sendUserEmail(adminDb, c.env, order.user_id, "order_shipped", {
+      orderNumber: order.order_number,
+      trackingNumber: shipment.tracking_number
     });
 
     return { status: 201 as const, body: mapShipment(shipment) };

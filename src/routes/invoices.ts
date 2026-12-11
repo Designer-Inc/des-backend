@@ -3,6 +3,7 @@ import type { Context } from "hono";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { z } from "zod";
 import type { AppEnv } from "../env";
+import { sendEmail } from "../lib/email";
 import { fileUrl } from "../lib/file-url";
 import { AppError } from "../lib/errors";
 import { runIdempotent } from "../lib/idempotency";
@@ -140,6 +141,11 @@ invoices.post("/orders/:orderId/invoice", requireAuth, async (c) => {
       data: { orderId: order.id, invoiceId: invoice.id }
     });
     if (notifyError) console.error("Failed to notify about invoice", notifyError);
+    await sendEmail(c.env, {
+      to: user.email,
+      template: "invoice_issued",
+      data: { orderNumber: order.order_number, invoiceNumber: invoice.number }
+    }).catch((error) => console.error("Failed to send invoice email", error));
 
     return { status: 201 as const, body: mapInvoice(invoice) };
   });

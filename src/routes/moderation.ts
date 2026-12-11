@@ -3,6 +3,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { z } from "zod";
 import type { AppEnv } from "../env";
 import { canvasDpiInfo, type CanvasImageObject, type FileSize } from "../lib/dpi";
+import { sendUserEmail } from "../lib/email";
 import { AppError } from "../lib/errors";
 import { runIdempotent } from "../lib/idempotency";
 import {
@@ -267,7 +268,8 @@ async function applyDesignDecision(
   admin: SupabaseClient,
   moderatorId: string,
   design: DesignRow,
-  body: z.infer<typeof designDecisionSchema>
+  body: z.infer<typeof designDecisionSchema>,
+  env: AppEnv["Bindings"]
 ) {
   const isReview = body.action === "approve" || body.action === "reject";
 
@@ -392,6 +394,11 @@ async function applyDesignDecision(
     versionId: version.id,
     action: plan.logAction
   });
+  if (plan.logAction === "rejected") {
+    await sendUserEmail(admin, env, design.author_id, "moderation_rejected", {
+      reason: plan.reason ?? ""
+    });
+  }
 
   return updatedDesign;
 }
@@ -401,7 +408,7 @@ moderation.post("/moderation/designs/:designId/decision", async (c) => {
   const admin = adminClient(c.env);
   const design = await loadDesignRow(admin, c.req.param("designId"));
 
-  const updated = await applyDesignDecision(admin, c.get("user").id, design, body);
+  const updated = await applyDesignDecision(admin, c.get("user").id, design, body, c.env);
   const [item] = await loadModerationDesigns(admin, [updated]);
   if (!item) throw new AppError(404, "NOT_FOUND", "Дизайн не знайдено");
   return c.json(item);
@@ -565,6 +572,11 @@ moderation.post("/moderation/orders/:orderId/decision", async (c) => {
         : `Замовлення ${order.order_number} відхилено: ${plan.reason}. Кошти буде повернено`,
       { orderId: order.id, status: plan.toStatus }
     );
+    if (plan.toStatus === "refunded") {
+      await sendUserEmail(admin, c.env, order.user_id, "moderation_rejected", {
+        reason: plan.reason ?? ""
+      });
+    }
 
     return { status: 200 as const, body: await loadAdminOrder(admin, order.id) };
   });
@@ -678,7 +690,7 @@ moderation.post("/moderation/reports/:reportId/resolve", async (c) => {
           action: "hide",
           reason: body.note?.trim() || "Прихований за скаргою",
           notes: `Скарга ${report.id}`
-        });
+        }, c.env);
       } catch (decisionError) {
         // Не лишаємо скаргу закритою без дії: відкриваємо її знову.
         await admin

@@ -8,6 +8,8 @@ export interface FakeOptions {
   onInsert?: Record<string, (row: Row, tables: Tables) => Row>;
   /** Помилка для insert у таблицю (наприклад, 23505). */
   insertError?: Record<string, { code: string; message: string }>;
+  /** Мінімальна підміна SQL-функцій для тестів. */
+  rpc?: Record<string, (args: Record<string, unknown>) => unknown>;
 }
 
 export function createFakeSupabase(tables: Tables, options: FakeOptions = {}) {
@@ -74,6 +76,10 @@ export function createFakeSupabase(tables: Tables, options: FakeOptions = {}) {
         filters.push((row) => values.includes(row[column]));
         return builder;
       },
+      lt: (column: string, value: unknown) => {
+        filters.push((row) => String(row[column] ?? "") < String(value));
+        return builder;
+      },
       is: (column: string, value: unknown) => {
         filters.push((row) => (row[column] ?? null) === value);
         return builder;
@@ -98,5 +104,11 @@ export function createFakeSupabase(tables: Tables, options: FakeOptions = {}) {
     return builder;
   }
 
-  return { from };
+  return {
+    from,
+    rpc: async (name: string, args: Record<string, unknown> = {}) => ({
+      data: options.rpc?.[name]?.(args) ?? true,
+      error: null
+    })
+  };
 }

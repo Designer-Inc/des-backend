@@ -21,10 +21,20 @@ function isSvg(bytes: Uint8Array): boolean {
   return head.startsWith("<svg") || (head.startsWith("<?xml") && head.includes("<svg"));
 }
 
+function isPdf(bytes: Uint8Array): boolean {
+  return new TextDecoder().decode(bytes.slice(0, 5)) === "%PDF-";
+}
+
+function isPostScript(bytes: Uint8Array): boolean {
+  return new TextDecoder().decode(bytes.slice(0, 4)) === "%!PS";
+}
+
 export function sniffMime(bytes: Uint8Array): string | null {
   if (isPng(bytes)) return "image/png";
   if (isJpeg(bytes)) return "image/jpeg";
   if (isSvg(bytes)) return "image/svg+xml";
+  if (isPdf(bytes)) return "application/pdf";
+  if (isPostScript(bytes)) return "application/postscript";
   return null;
 }
 

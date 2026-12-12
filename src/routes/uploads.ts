@@ -3,11 +3,14 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { z } from "zod";
 import type { AppEnv } from "../env";
 import { fromBase64, toBase64 } from "../lib/base64";
+import { getBearerToken } from "../lib/bearer";
 import { AppError } from "../lib/errors";
+import { canReadFile, visibilityForKind } from "../lib/file-access";
 import { fileUrl } from "../lib/file-url";
 import { imageSize, sniffMime, unsafeSvgReason } from "../lib/image-file";
 import { detectListFormat, LIST_MIME_TYPES } from "../lib/personalization";
-import { adminClient } from "../lib/supabase";
+import { adminClient, anonClient } from "../lib/supabase";
+import { loadUserProfile } from "../lib/user";
 import { parseJson } from "../lib/validation";
 import { requireAuth } from "../middleware/auth";
 import { consume } from "../middleware/rate-limit";
@@ -80,7 +83,14 @@ export function maxBytes(kind: string): number {
 function allowedMime(kind: string, mime: string): boolean {
   if (kind === "personalization_list") return LIST_MIME_TYPES.includes(mime);
   if (kind === "artwork") return ["image/png", "image/jpeg", "image/svg+xml"].includes(mime);
-  if (kind === "vector") return ["application/pdf", "application/postscript"].includes(mime);
+  if (kind === "vector") {
+    return [
+      "application/pdf",
+      "application/postscript",
+      "application/illustrator",
+      "application/eps"
+    ].includes(mime);
+  }
   if (kind === "avatar") return mime.startsWith("image/");
   return mime.startsWith("image/") || mime === "application/pdf";
 }
@@ -151,7 +161,7 @@ uploads.post("/uploads", requireAuth, async (c) => {
     owner_id: user.id,
     kind: body.kind,
     status: "pending",
-    visibility: "private",
+    visibility: visibilityForKind(body.kind),
     bucket: "db",
     storage_path: id,
     original_name: body.filename,
@@ -284,10 +294,11 @@ uploads.post("/uploads/:uploadId/complete", requireAuth, async (c) => {
   }
 
   const size = imageSize(bytes, mime);
-  if (!size) {
+  const needsDimensions = ["artwork", "avatar", "product_image", "preview"].includes(file.kind);
+  if (!size && needsDimensions) {
     throw new AppError(422, "VALIDATION_ERROR", "Не вдалося визначити розміри зображення");
   }
-  if (file.kind === "artwork" && (size.width < 1000 || size.height < 1000)) {
+  if (file.kind === "artwork" && size && (size.width < 1000 || size.height < 1000)) {
     throw new AppError(
       422,
       "VALIDATION_ERROR",
@@ -304,8 +315,8 @@ uploads.post("/uploads/:uploadId/complete", requireAuth, async (c) => {
       status: "ready",
       mime_type: mime,
       size_bytes: bytes.length,
-      width_px: size.width,
-      height_px: size.height,
+      width_px: size?.width ?? null,
+      height_px: size?.height ?? null,
       ready_at: new Date().toISOString()
     })
     .eq("id", file.id)
@@ -329,6 +340,19 @@ uploads.get("/files/:fileId", async (c) => {
     throw new AppError(404, "NOT_FOUND", "Файл не знайдено");
   }
 
+  let user = null;
+  if (file.visibility !== "public") {
+    const token = getBearerToken(c);
+    if (!token) throw new AppError(404, "NOT_FOUND", "Файл не знайдено");
+    const { data, error } = await anonClient(c.env).auth.getUser(token);
+    if (error || !data.user) throw new AppError(404, "NOT_FOUND", "Файл не знайдено");
+    user = await loadUserProfile(admin, data.user.id);
+  }
+
+  if (!canReadFile(file, user)) {
+    throw new AppError(404, "NOT_FOUND", "Файл не знайдено");
+  }
+
   if (!file.metadata?.dataBase64) {
     throw new AppError(404, "NOT_FOUND", "Файл не знайдено");
   }
@@ -336,7 +360,9 @@ uploads.get("/files/:fileId", async (c) => {
   return new Response(bytes, {
     headers: {
       "content-type": file.mime_type,
-      "cache-control": "private, max-age=3600",
+      "cache-control":
+        file.visibility === "public" ? "public, max-age=3600" : "private, max-age=3600",
+      vary: "Authorization",
       "content-disposition": `inline; filename="${file.original_name.replace(/"/g, "")}"`
     }
   });

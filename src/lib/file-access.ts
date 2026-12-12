@@ -15,6 +15,7 @@ export function visibilityForKind(kind: string): FileVisibility {
 export interface FileAccessRow {
   owner_id: string | null;
   visibility: string;
+  kind: string;
 }
 
 export interface FileAccessUser {
@@ -22,12 +23,17 @@ export interface FileAccessUser {
   role: string;
 }
 
+/** Старі рядки могли лишитися з visibility=private; тип файлу важливіший. */
+export function isPublicFile(file: Pick<FileAccessRow, "kind" | "visibility">): boolean {
+  return PUBLIC_KINDS.has(file.kind) || file.visibility === "public";
+}
+
 /** Публічні файли читає кожен; приватні лише власник або персонал. */
 export function canReadFile(
   file: FileAccessRow,
   user: FileAccessUser | null
 ): boolean {
-  if (file.visibility === "public") return true;
+  if (isPublicFile(file)) return true;
   if (!user) return false;
   return file.owner_id === user.id || staffRole(user.role);
 }

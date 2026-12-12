@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { canReadFile, visibilityForKind } from "./file-access";
+import { canReadFile, isPublicFile, visibilityForKind } from "./file-access";
 
 describe("file visibility", () => {
   it("makes editor and catalog files public", () => {
@@ -20,11 +20,16 @@ describe("file visibility", () => {
 
 describe("file access", () => {
   it("lets anyone read a public file", () => {
-    expect(canReadFile({ owner_id: "u1", visibility: "public" }, null)).toBe(true);
+    expect(canReadFile({ owner_id: "u1", visibility: "public", kind: "vector" }, null)).toBe(true);
+  });
+
+  it("treats old private artwork rows as public by kind", () => {
+    expect(isPublicFile({ visibility: "private", kind: "artwork" })).toBe(true);
+    expect(isPublicFile({ visibility: "private", kind: "print_file" })).toBe(false);
   });
 
   it("requires owner or staff for a private file", () => {
-    const file = { owner_id: "u1", visibility: "private" };
+    const file = { owner_id: "u1", visibility: "private", kind: "print_file" };
     expect(canReadFile(file, null)).toBe(false);
     expect(canReadFile(file, { id: "u2", role: "customer" })).toBe(false);
     expect(canReadFile(file, { id: "u1", role: "customer" })).toBe(true);

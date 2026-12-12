@@ -5,7 +5,7 @@ import type { AppEnv } from "../env";
 import { fromBase64, toBase64 } from "../lib/base64";
 import { getBearerToken } from "../lib/bearer";
 import { AppError } from "../lib/errors";
-import { canReadFile, visibilityForKind } from "../lib/file-access";
+import { canReadFile, isPublicFile, visibilityForKind } from "../lib/file-access";
 import { fileUrl } from "../lib/file-url";
 import { imageSize, sniffMime, unsafeSvgReason } from "../lib/image-file";
 import { detectListFormat, LIST_MIME_TYPES } from "../lib/personalization";
@@ -341,7 +341,8 @@ uploads.get("/files/:fileId", async (c) => {
   }
 
   let user = null;
-  if (file.visibility !== "public") {
+  const publicFile = isPublicFile(file);
+  if (!publicFile) {
     const token = getBearerToken(c);
     if (!token) throw new AppError(404, "NOT_FOUND", "Файл не знайдено");
     const { data, error } = await anonClient(c.env).auth.getUser(token);
@@ -360,8 +361,7 @@ uploads.get("/files/:fileId", async (c) => {
   return new Response(bytes, {
     headers: {
       "content-type": file.mime_type,
-      "cache-control":
-        file.visibility === "public" ? "public, max-age=3600" : "private, max-age=3600",
+      "cache-control": publicFile ? "public, max-age=3600" : "private, max-age=3600",
       vary: "Authorization",
       "content-disposition": `inline; filename="${file.original_name.replace(/"/g, "")}"`
     }

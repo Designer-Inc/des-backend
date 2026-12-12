@@ -33,7 +33,7 @@ describe("file access", () => {
     expect(canReadFile(file, null)).toBe(false);
     expect(canReadFile(file, { id: "u2", role: "customer" })).toBe(false);
     expect(canReadFile(file, { id: "u1", role: "customer" })).toBe(true);
-    expect(canReadFile(file, { id: "u2", role: "moderator" })).toBe(true);
+    expect(canReadFile(file, { id: "u2", role: "moderator" })).toBe(false);
     expect(canReadFile(file, { id: "u2", role: "admin" })).toBe(true);
   });
 });

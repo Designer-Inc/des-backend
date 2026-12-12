@@ -1,6 +1,5 @@
-import { staffRole } from "./design-lifecycle";
-
 const PUBLIC_KINDS = new Set(["artwork", "preview", "product_image", "avatar"]);
+const FILE_ADMIN_ROLES = new Set(["admin", "super_admin"]);
 
 export type FileVisibility = "public" | "private";
 
@@ -28,12 +27,12 @@ export function isPublicFile(file: Pick<FileAccessRow, "kind" | "visibility">): 
   return PUBLIC_KINDS.has(file.kind) || file.visibility === "public";
 }
 
-/** Публічні файли читає кожен; приватні лише власник або персонал. */
+/** Публічні файли читає кожен; приватні лише власник або адміністратор. */
 export function canReadFile(
   file: FileAccessRow,
   user: FileAccessUser | null
 ): boolean {
   if (isPublicFile(file)) return true;
   if (!user) return false;
-  return file.owner_id === user.id || staffRole(user.role);
+  return file.owner_id === user.id || FILE_ADMIN_ROLES.has(user.role);
 }

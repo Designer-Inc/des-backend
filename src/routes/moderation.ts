@@ -395,7 +395,11 @@ async function applyDesignDecision(
     versionId: version.id,
     action: plan.logAction
   });
-  if (plan.logAction === "rejected") {
+  if (plan.logAction === "approved") {
+    await sendUserEmail(admin, env, design.author_id, "moderation_approved", {
+      designTitle: design.title ?? ""
+    });
+  } else if (plan.logAction === "rejected" || plan.logAction === "hidden") {
     await sendUserEmail(admin, env, design.author_id, "moderation_rejected", {
       reason: plan.reason ?? ""
     });
@@ -576,7 +580,12 @@ moderation.post("/moderation/orders/:orderId/decision", async (c) => {
     );
     if (plan.toStatus === "refunded") {
       await sendUserEmail(admin, c.env, order.user_id, "moderation_rejected", {
+        orderNumber: order.order_number,
         reason: plan.reason ?? ""
+      });
+    } else {
+      await sendUserEmail(admin, c.env, order.user_id, "moderation_approved", {
+        orderNumber: order.order_number
       });
     }
 
@@ -720,6 +729,10 @@ moderation.post("/moderation/reports/:reportId/resolve", async (c) => {
       : "Дякуємо за звернення. Порушень не виявлено",
     { reportId: report.id, designId: report.design_id }
   );
+  await sendUserEmail(admin, c.env, report.reporter_id, "report_resolved", {
+    hidden: plan.hideDesign,
+    reportId: report.id
+  });
 
   const [mapped] = await mapReports(admin, closedRows);
   return c.json(mapped);

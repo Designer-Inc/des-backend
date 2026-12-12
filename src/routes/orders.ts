@@ -10,6 +10,7 @@ import {
   type InvoiceOrder
 } from "../lib/invoice-service";
 import { quoteCart, type CartItemInput, type QuotedLine } from "../lib/cart";
+import { sendUserEmail } from "../lib/email";
 import { AppError } from "../lib/errors";
 import { lockCanvasFiles } from "../lib/file-locks";
 import { runIdempotent } from "../lib/idempotency";
@@ -562,6 +563,10 @@ orders.post("/orders", async (c) => {
           order as unknown as InvoiceOrder
         );
       }
+
+      await sendUserEmail(admin, c.env, user.id, "order_created", {
+        orderNumber: order.order_number
+      });
 
       return {
         status: 201 as const,

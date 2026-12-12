@@ -296,6 +296,10 @@ async function settlePayment(
 
   if (status === "success") {
     await applyPaidOrder(admin, order, payment, env);
+  } else if (env) {
+    await sendUserEmail(admin, env, order.user_id, "payment_failed", {
+      orderNumber: order.order_number
+    });
   }
 }
 

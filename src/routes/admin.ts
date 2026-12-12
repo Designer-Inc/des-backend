@@ -649,6 +649,27 @@ admin.patch("/admin/orders/:orderId/status", async (c) => {
     note: body.note
   });
 
+  if (body.status === "delivered") {
+    const { data: delivered } = await adminDb
+      .from("orders")
+      .select("order_number,user_id")
+      .eq("id", orderId)
+      .maybeSingle();
+    const order = delivered as unknown as { order_number: string; user_id: string } | null;
+    if (order) {
+      await adminDb.from("notifications").insert({
+        user_id: order.user_id,
+        type: "order_status",
+        title: "Замовлення доставлено",
+        body: `Замовлення ${order.order_number} доставлено`,
+        data: { orderId }
+      });
+      await sendUserEmail(adminDb, c.env, order.user_id, "order_delivered", {
+        orderNumber: order.order_number
+      });
+    }
+  }
+
   return c.json(await loadAdminOrder(adminDb, orderId));
 });
 

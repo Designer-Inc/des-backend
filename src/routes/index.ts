@@ -1,6 +1,7 @@
 import { Hono } from "hono";
 import type { AppEnv } from "../env";
 import { admin } from "./admin";
+import { adminBonuses } from "./admin-bonuses";
 import { adminCatalog } from "./admin-catalog";
 import { adminPrint } from "./admin-print";
 import { adminStats } from "./admin-stats";
@@ -32,6 +33,7 @@ routes.route("/", invoices);
 routes.route("/", payments);
 routes.route("/", delivery);
 routes.route("/", admin);
+routes.route("/", adminBonuses);
 routes.route("/", moderation);
 routes.route("/", adminCatalog);
 routes.route("/", adminPrint);

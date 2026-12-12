@@ -2,7 +2,7 @@
 
 Копії контракту з [des-docs](https://github.com/Designer-Inc/des-docs).
 
-Версія: `contract-v1.1.2`.
+Версія: `contract-v1.3.0`.
 
 Файли:
 

@@ -51,3 +51,64 @@ describe("quoteCart delivery estimate", () => {
     });
   });
 });
+
+describe("quoteCart holiday discount", () => {
+  const holiday = {
+    product_id: null,
+    min_quantity: 1,
+    discount_percent: 10,
+    is_active: true,
+    starts_at: "2026-12-14T22:00:00+00:00",
+    ends_at: "2027-01-07T21:59:59+00:00"
+  };
+  const withHoliday = () => {
+    const data = tables();
+    data.discount_tiers = [
+      { product_id: null, min_quantity: 10, discount_percent: 5, is_active: true },
+      { product_id: null, min_quantity: 50, discount_percent: 10, is_active: true },
+      holiday
+    ];
+    return createFakeSupabase(data) as unknown as SupabaseClient;
+  };
+
+  it("applies the holiday tier and reports when it ends", async () => {
+    const { quote } = await quoteCart(withHoliday(), items, {
+      userId: null,
+      now: new Date("2026-12-20T10:00:00Z")
+    });
+    expect(quote).toMatchObject({
+      subtotalMinor: 50000,
+      discountMinor: 5000,
+      discountEndsAt: "2027-01-07T21:59:59.000Z",
+      totalMinor: 45000
+    });
+    expect(quote.lines[0]!.discountPercent).toBe(10);
+  });
+
+  it("drops the holiday tier after it ends", async () => {
+    const { quote } = await quoteCart(withHoliday(), items, {
+      userId: null,
+      now: new Date("2027-01-08T10:00:00Z")
+    });
+    expect(quote).toMatchObject({ discountMinor: 0, discountEndsAt: null, totalMinor: 50000 });
+  });
+
+  it("keeps a permanent tier without an end date when it is as big", async () => {
+    const { quote } = await quoteCart(
+      withHoliday(),
+      [{ productId: PRODUCT, variantId: VARIANT, quantity: 50 }],
+      { userId: null, now: new Date("2026-12-20T10:00:00Z") }
+    );
+    expect(quote.lines[0]!.discountPercent).toBe(10);
+    expect(quote.discountEndsAt).toBeNull();
+  });
+
+  it("gives no discount and no end date to a sample", async () => {
+    const { quote } = await quoteCart(
+      withHoliday(),
+      [{ productId: PRODUCT, variantId: VARIANT, quantity: 1, isSample: true }],
+      { userId: null, now: new Date("2026-12-20T10:00:00Z") }
+    );
+    expect(quote).toMatchObject({ discountMinor: 0, discountEndsAt: null });
+  });
+});

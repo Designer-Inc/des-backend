@@ -307,21 +307,9 @@ payments.post("/orders/:orderId/payment", async (c) => {
   const user = c.get("user");
   const admin = adminClient(c.env);
   const orderId = c.req.param("orderId");
-  const raw = await c.req.text();
-  let body: unknown = {};
-  if (raw.trim()) {
-    try {
-      body = JSON.parse(raw);
-    } catch {
-      throw new AppError(400, "VALIDATION_ERROR", "Request body must be valid JSON");
-    }
-  }
-  const parsed = paymentSchema.safeParse(body);
-  if (!parsed.success) {
-    throw new AppError(422, "VALIDATION_ERROR", "Invalid payment request");
-  }
+  const body = await parseJson(c, paymentSchema, { optional: true });
 
-  return runIdempotent(c, "POST /orders/{id}/payment", parsed.data, async () => {
+  return runIdempotent(c, "POST /orders/{id}/payment", body, async () => {
     const { data: orderData, error: orderError } = await admin
       .from("orders")
       .select("id,order_number,status,payment_method,total_minor,currency")

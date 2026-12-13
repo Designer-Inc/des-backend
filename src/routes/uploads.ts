@@ -361,7 +361,7 @@ uploads.get("/files/:fileId", async (c) => {
   return new Response(bytes, {
     headers: {
       "content-type": file.mime_type,
-      "cache-control": publicFile ? "public, max-age=3600" : "private, max-age=3600",
+      "cache-control": publicFile ? "public, max-age=3600" : "private, no-store",
       vary: "Authorization",
       "content-disposition": `inline; filename="${file.original_name.replace(/"/g, "")}"`
     }

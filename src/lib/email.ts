@@ -6,9 +6,12 @@ export type EmailTemplate =
   | "order_created"
   | "order_paid"
   | "order_shipped"
+  | "order_delivered"
+  | "moderation_approved"
   | "moderation_rejected"
   | "invoice_issued"
-  | "payment_failed";
+  | "payment_failed"
+  | "report_resolved";
 
 export interface EmailInput {
   to: string;
@@ -22,9 +25,12 @@ function subject(template: EmailTemplate): string {
     order_created: "Замовлення створено",
     order_paid: "Оплату отримано",
     order_shipped: "Замовлення відправлено",
+    order_delivered: "Замовлення доставлено",
+    moderation_approved: "Дизайн опубліковано",
     moderation_rejected: "Дизайн відхилено модерацією",
     invoice_issued: "Рахунок виставлено",
-    payment_failed: "Оплата не пройшла"
+    payment_failed: "Оплата не пройшла",
+    report_resolved: "Скаргу розглянуто"
   };
   return subjects[template];
 }
@@ -41,12 +47,24 @@ function body(template: EmailTemplate, data: Record<string, unknown>): string {
       return `Оплату за замовленням ${order} отримано. Ми почали підготовку до друку.`;
     case "order_shipped":
       return `Замовлення ${order} відправлено. Трек-номер: ${String(data.trackingNumber ?? "")}.`;
+    case "order_delivered":
+      return `Замовлення ${order} доставлено. Дякуємо за покупку.`;
+    case "moderation_approved":
+      return order
+        ? `Макет замовлення ${order} схвалено, починаємо друк.`
+        : "Ваш дизайн схвалено й додано до каталогу.";
     case "moderation_rejected":
-      return `Дизайн відхилено. Причина: ${reason}`;
+      return order
+        ? `Макет замовлення ${order} відхилено. Причина: ${reason}`
+        : `Дизайн відхилено. Причина: ${reason}`;
     case "invoice_issued":
       return `Рахунок ${String(data.invoiceNumber ?? "")} до замовлення ${order} готовий до оплати.`;
     case "payment_failed":
       return `Оплата за замовленням ${order} не пройшла. Спробуйте ще раз.`;
+    case "report_resolved":
+      return data.hidden
+        ? "Дякуємо за скаргу. Дизайн, на який ви скаржились, приховано."
+        : "Дякуємо за скаргу. Порушень не виявлено.";
   }
 }
 

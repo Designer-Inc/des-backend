@@ -8,6 +8,7 @@ import {
   readRefreshCookie,
   setRefreshCookie
 } from "../lib/cookies";
+import { sendUserEmail } from "../lib/email";
 import { AppError } from "../lib/errors";
 import { adminClient, anonClient } from "../lib/supabase";
 import { loadUserProfile } from "../lib/user";
@@ -158,6 +159,7 @@ auth.post(
   }
 
   const profile = await loadUserProfile(admin, data.user.id);
+  await sendUserEmail(admin, c.env, data.user.id, "welcome", {});
 
   return c.json(
     {

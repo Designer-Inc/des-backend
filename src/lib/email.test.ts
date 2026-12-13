@@ -38,4 +38,24 @@ describe("email provider", () => {
     });
     expect(body.text).toContain("NP-1");
   });
+
+  it("renders delivery and moderation emails", async () => {
+    const fetchMock = vi.fn(async () => new Response("{}", { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await sendEmail(
+      { EMAIL_PROVIDER: "resend", RESEND_API_KEY: "key", EMAIL_FROM: "no-reply@example.com" } as Env,
+      { to: "buyer@example.com", template: "order_delivered", data: { orderNumber: "DZ-2" } }
+    );
+    await sendEmail(
+      { EMAIL_PROVIDER: "resend", RESEND_API_KEY: "key", EMAIL_FROM: "no-reply@example.com" } as Env,
+      { to: "buyer@example.com", template: "moderation_approved", data: { orderNumber: "DZ-3" } }
+    );
+
+    const bodies = (fetchMock.mock.calls as unknown as Array<[string, RequestInit]>).map(([, init]) =>
+      JSON.parse(String(init.body))
+    );
+    expect(bodies[0].text).toContain("DZ-2");
+    expect(bodies[1].subject).toBe("Дизайн опубліковано");
+  });
 });

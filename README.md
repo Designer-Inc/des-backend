@@ -188,6 +188,7 @@ wrangler secret put SUPABASE_SERVICE_ROLE_KEY
 - Access token: Supabase JWT, `Authorization: Bearer`.
 - `expiresIn` повертається з `session.expires_in`, без хардкоду.
 - Refresh token: HttpOnly cookie `refresh_token`, `Path=/`, 7 діб. Same-origin через SvelteKit proxy.
+- Разом із refresh cookie ставиться не-HttpOnly підказка `des_session=1` (`Path=/`, той самий строк і SameSite/Secure) і знімається там само. Frontend за нею пропускає `POST /auth/refresh` для гостей; секрету вона не містить.
 - Роль береться з `public.users`, а не з `user_metadata`.
 - `GET /auth/me` повертає permissions для UI.
 - CORS дозволяє `APP_ORIGIN`; localhost дозволений тільки поза `APP_ENV=production`. У production браузер ходить через `/api`, тому CORS не потрібен.

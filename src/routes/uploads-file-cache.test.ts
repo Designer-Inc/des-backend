@@ -37,6 +37,23 @@ const tables = vi.hoisted(() => ({
       metadata: { dataBase64: "aGk=" },
       locked_at: null,
       created_at: "2026-12-01T10:00:00Z"
+    },
+    {
+      id: "44444444-4444-4444-8444-444444444444",
+      owner_id: "11111111-1111-4111-8111-111111111111",
+      kind: "artwork",
+      status: "ready",
+      visibility: "public",
+      original_name: "Соняшник\n.png",
+      mime_type: "image/png",
+      size_bytes: 2,
+      width_px: null,
+      height_px: null,
+      dpi: null,
+      checksum_sha256: null,
+      metadata: { dataBase64: "aGk=" },
+      locked_at: null,
+      created_at: "2026-12-01T10:00:00Z"
     }
   ],
   users: [
@@ -97,5 +114,14 @@ describe("file response caching", () => {
   it("hides private files from anonymous readers", async () => {
     const response = await get("22222222-2222-4222-8222-222222222222");
     expect(response.status).toBe(404);
+  });
+
+  it("sends a Unicode filename as an ASCII-safe RFC 5987 header", async () => {
+    const response = await get("44444444-4444-4444-8444-444444444444");
+    expect(response.status).toBe(200);
+    const disposition = response.headers.get("content-disposition") ?? "";
+    expect(disposition).toContain("filename*=UTF-8''");
+    expect(disposition).toMatch(/^[\x20-\x7e]+$/);
+    expect(disposition).not.toContain("\n");
   });
 });

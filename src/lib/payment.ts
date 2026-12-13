@@ -3,6 +3,9 @@ import { toBase64 } from "./base64";
 import { AppError } from "./errors";
 import { liqpaySignature } from "./liqpay";
 
+// PAYMENT_FAILED statuses: 503 when no provider is configured (documented in
+// des-docs TEST_PLAN for the production stub), 502 when the provider answered
+// badly or not at all, 422 when a webhook amount does not match the order.
 export type PaymentProviderId = "stub" | "liqpay";
 
 export interface PaymentInput {

@@ -3,7 +3,6 @@ import { canTransition } from "./order-status";
 
 describe("order status machine", () => {
   it("allows the happy path", () => {
-    expect(canTransition("pending_payment", "paid")).toBe(true);
     expect(canTransition("paid", "in_production")).toBe(true);
     expect(canTransition("in_production", "ready_to_ship")).toBe(true);
     expect(canTransition("ready_to_ship", "shipped")).toBe(true);
@@ -21,6 +20,7 @@ describe("order status machine", () => {
     expect(canTransition("pending_payment", "in_production")).toBe(false);
     expect(canTransition("shipped", "cancelled")).toBe(false);
     expect(canTransition("delivered", "refunded")).toBe(false);
+    expect(canTransition("pending_payment", "paid")).toBe(false);
     expect(canTransition("cancelled", "paid")).toBe(false);
   });
 });

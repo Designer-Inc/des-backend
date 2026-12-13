@@ -11,7 +11,7 @@ export type OrderStatus =
 
 // PRODUCT_SPEC 5.4 / 6.2. Admin may only move orders forward along this graph.
 const TRANSITIONS: Record<OrderStatus, OrderStatus[]> = {
-  pending_payment: ["paid", "cancelled"],
+  pending_payment: ["cancelled"],
   paid: ["on_moderation", "in_production", "refunded"],
   on_moderation: ["in_production", "refunded"],
   in_production: ["ready_to_ship", "refunded"],

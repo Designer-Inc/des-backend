@@ -3,6 +3,7 @@ import { z } from "zod";
 import type { AppEnv } from "../env";
 import { AppError } from "../lib/errors";
 import { fileUrl } from "../lib/file-url";
+import { isTierLive } from "../lib/pricing";
 import { productSearchFilter, searchTerms } from "../lib/search";
 import { adminClient } from "../lib/supabase";
 
@@ -89,6 +90,8 @@ export interface DiscountTierRow {
   min_quantity: number;
   discount_percent: number;
   is_active: boolean;
+  starts_at?: string | null;
+  ends_at?: string | null;
 }
 
 export interface ProductDetailRow extends ProductRow {
@@ -122,7 +125,7 @@ export const productDetailSelect = [
   "is_customizable",
   "variants:product_variants(id,sku,color_name,color_hex,size,price_delta_minor,stock_quantity,mockup_file_id,is_active)",
   "print_areas:print_areas(id,name,width_mm,height_mm,offset_x_mm,offset_y_mm,mockup_px_per_mm,min_dpi)",
-  "discount_tiers:discount_tiers(id,min_quantity,discount_percent,is_active)"
+  "discount_tiers:discount_tiers(id,min_quantity,discount_percent,is_active,starts_at,ends_at)"
 ].join(",");
 
 const listQuery = z.object({
@@ -168,7 +171,10 @@ export function mapProductSummary(row: ProductRow) {
  * Деталі товару. Для покупців неактивні варіанти й знижки приховані
  * (`includeInactive: false`), адмінка бачить усе.
  */
-export function mapProductDetail(row: ProductDetailRow, options: { includeInactive: boolean }) {
+export function mapProductDetail(
+  row: ProductDetailRow,
+  options: { includeInactive: boolean; now?: Date }
+) {
   const keep = <T extends { is_active: boolean }>(items: T[] | null) =>
     (items ?? []).filter((item) => options.includeInactive || item.is_active);
 
@@ -203,12 +209,16 @@ export function mapProductDetail(row: ProductDetailRow, options: { includeInacti
       mockupPxPerMm: Number(area.mockup_px_per_mm),
       minDpi: area.min_dpi
     })),
-    discountTiers: keep(row.discount_tiers).map((tier) => ({
-      id: tier.id,
-      minQuantity: tier.min_quantity,
-      discountPercent: Number(tier.discount_percent),
-      isActive: tier.is_active
-    }))
+    // Public view drops tiers outside their promotion window; admin sees all.
+    discountTiers: keep(row.discount_tiers)
+      .filter((tier) => options.includeInactive || isTierLive(tier, options.now))
+      .map((tier) => ({
+        id: tier.id,
+        minQuantity: tier.min_quantity,
+        discountPercent: Number(tier.discount_percent),
+        isActive: tier.is_active,
+        endsAt: tier.ends_at ? new Date(tier.ends_at).toISOString() : null
+      }))
   };
 }
 

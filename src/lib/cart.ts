@@ -7,7 +7,7 @@ import {
 } from "./dpi";
 import { deliveryQuote } from "./delivery";
 import { personalizationMismatch, type OrderListRow } from "./personalization-order";
-import { lineAmounts, pickDiscountPercent, type DiscountTier } from "./pricing";
+import { lineAmounts, pickDiscount, type DiscountTier } from "./pricing";
 
 export interface CartItemInput {
   productId: string;
@@ -52,6 +52,11 @@ export interface CartQuote {
   lines: CartLineQuote[];
   subtotalMinor: number;
   discountMinor: number;
+  /**
+   * Earliest end (ISO) of a time-boxed promotion applied to any line; null when
+   * every applied discount is permanent or there is none.
+   */
+  discountEndsAt: string | null;
   deliveryMinor: number;
   /** YYYY-MM-DD (Europe/Kyiv); null when no delivery point was chosen. */
   estimatedDeliveryDate: string | null;
@@ -136,7 +141,7 @@ interface FileRow {
 export interface QuoteOptions {
   userId: string | null;
   delivery?: { cityId: string; warehouseId: string; items?: CartItemInput[] } | null;
-  /** Clock for delivery estimates; tests inject a fixed instant. */
+  /** Clock for promotions and delivery estimates; tests inject a fixed instant. */
   now?: Date;
 }
 
@@ -203,6 +208,8 @@ export async function quoteCart(
   options: QuoteOptions
 ): Promise<CartQuoteResult> {
   const lines: QuotedLine[] = [];
+  const now = options.now ?? new Date();
+  let discountEndsAt: string | null = null;
 
   for (const [index, item] of items.entries()) {
     const position = index + 1;
@@ -251,7 +258,7 @@ export async function quoteCart(
 
     const { data: tierData, error: tierError } = await admin
       .from("discount_tiers")
-      .select("product_id,min_quantity,discount_percent,is_active")
+      .select("product_id,min_quantity,discount_percent,is_active,starts_at,ends_at")
       .or(`product_id.eq.${product.id},product_id.is.null`)
       .eq("is_active", true);
 
@@ -260,17 +267,25 @@ export async function quoteCart(
       throw new AppError(500, "INTERNAL_ERROR", "Failed to calculate quote");
     }
 
-    const discountPercent = pickDiscountPercent(
+    const discount = pickDiscount(
       (tierData ?? []) as DiscountTier[],
       product.id,
-      quantity
+      quantity,
+      now
     );
     const amounts = lineAmounts(
       product.base_price_minor + variant.price_delta_minor,
       quantity,
-      discountPercent,
+      discount.percent,
       isSample
     );
+    if (
+      discount.endsAt &&
+      amounts.lineDiscountMinor > 0 &&
+      (discountEndsAt === null || discount.endsAt < discountEndsAt)
+    ) {
+      discountEndsAt = discount.endsAt;
+    }
 
     const warnings: CartWarning[] = [];
     const stockAvailable = variant.stock_quantity >= quantity;
@@ -416,7 +431,7 @@ export async function quoteCart(
     const delivery = deliveryQuote(
       options.delivery.cityId,
       options.delivery.warehouseId,
-      options.now
+      now
     );
     if (!delivery) {
       throw new AppError(422, "VALIDATION_ERROR", "Невідоме відділення доставки", [
@@ -448,6 +463,7 @@ export async function quoteCart(
       })),
       subtotalMinor,
       discountMinor,
+      discountEndsAt,
       deliveryMinor,
       estimatedDeliveryDate,
       arrivesBeforeNewYear,

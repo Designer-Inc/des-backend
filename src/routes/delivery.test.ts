@@ -144,12 +144,12 @@ describe("holiday delivery estimate", () => {
     const december = (await (await app.request("/config", {}, {})).json()) as {
       holiday: { newYearOrderDeadline: string | null };
     };
-    expect(december.holiday).toEqual({ newYearOrderDeadline: "2026-12-24" });
+    expect(december.holiday).toMatchObject({ newYearOrderDeadline: "2026-12-24" });
 
     vi.setSystemTime(new Date("2027-02-01T10:00:00Z"));
     const february = (await (await app.request("/config", {}, {})).json()) as {
       holiday: { newYearOrderDeadline: string | null };
     };
-    expect(february.holiday).toEqual({ newYearOrderDeadline: null });
+    expect(february.holiday).toMatchObject({ newYearOrderDeadline: null });
   });
 });

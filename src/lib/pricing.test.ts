@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { discountMinor, lineAmounts, pickDiscountPercent } from "./pricing";
+import { discountMinor, lineAmounts, pickDiscount, pickDiscountPercent } from "./pricing";
 
 const tiers = [
   { product_id: null, min_quantity: 10, discount_percent: 5 },
@@ -77,5 +77,71 @@ describe("line amounts", () => {
     expect(line.lineSubtotalMinor).toBe(2775000);
     expect(line.lineDiscountMinor).toBe(277500);
     expect(line.lineTotalMinor).toBe(2497500);
+  });
+});
+
+describe("time-boxed holiday tier", () => {
+  const holiday = {
+    product_id: null,
+    min_quantity: 1,
+    discount_percent: "10.00",
+    starts_at: "2026-12-14T22:00:00+00:00",
+    ends_at: "2027-01-07T21:59:59+00:00"
+  };
+  const all = [...tiers, holiday];
+  const during = new Date("2026-12-20T10:00:00Z");
+  const before = new Date("2026-12-14T21:59:59Z");
+  const after = new Date("2027-01-07T22:00:00Z");
+
+  it("applies to any quantity while the window is open", () => {
+    expect(pickDiscount(all, productId, 1, during)).toEqual({
+      percent: 10,
+      endsAt: "2027-01-07T21:59:59.000Z"
+    });
+    expect(pickDiscountPercent(all, productId, 9, during)).toBe(10);
+  });
+
+  it("is ignored before it starts and after it ends", () => {
+    expect(pickDiscount(all, productId, 1, before)).toEqual({ percent: 0, endsAt: null });
+    expect(pickDiscount(all, productId, 1, after)).toEqual({ percent: 0, endsAt: null });
+    expect(pickDiscountPercent(all, productId, 10, after)).toBe(5);
+  });
+
+  it("includes the last second of the window", () => {
+    expect(pickDiscountPercent(all, productId, 1, new Date("2027-01-07T21:59:59Z"))).toBe(10);
+  });
+
+  it("never lowers a bigger quantity discount", () => {
+    // 10+ is 5%: the holiday 10% wins. 50+ ties at 10%: the permanent tier wins.
+    expect(pickDiscount(all, productId, 10, during)).toMatchObject({ percent: 10 });
+    expect(pickDiscount(all, productId, 50, during)).toEqual({ percent: 10, endsAt: null });
+    expect(pickDiscount(all, productId, 100, during)).toEqual({ percent: 15, endsAt: null });
+  });
+
+  it("also raises a product-specific scale, which still beats the global one", () => {
+    const own = { product_id: productId, min_quantity: 10, discount_percent: 3 };
+    expect(pickDiscountPercent([...tiers, own], productId, 100, after)).toBe(3);
+    expect(pickDiscountPercent([...tiers, own, holiday], productId, 100, during)).toBe(10);
+    const ownBig = { product_id: productId, min_quantity: 10, discount_percent: 20 };
+    expect(pickDiscount([...all, ownBig], productId, 10, during)).toEqual({ percent: 20, endsAt: null });
+  });
+
+  it("ignores an inactive promotion and other products' promotions", () => {
+    expect(pickDiscountPercent([{ ...holiday, is_active: false }], productId, 1, during)).toBe(0);
+    expect(pickDiscountPercent([{ ...holiday, product_id: "other" }], productId, 1, during)).toBe(0);
+  });
+
+  it("rounds the holiday discount to whole kopecks", () => {
+    // 3 x 333.33 UAH = 999.99; 10% = 99.999 -> 100.00 UAH.
+    const line = lineAmounts(33333, 3, pickDiscountPercent(all, productId, 3, during));
+    expect(line).toEqual({
+      unitPriceMinor: 33333,
+      discountPercent: 10,
+      lineSubtotalMinor: 99999,
+      lineDiscountMinor: 10000,
+      lineTotalMinor: 89999
+    });
+    // 1 x 0.05 UAH: 10% = 0.5 kopeck -> rounds half up to 1.
+    expect(lineAmounts(5, 1, 10).lineDiscountMinor).toBe(1);
   });
 });

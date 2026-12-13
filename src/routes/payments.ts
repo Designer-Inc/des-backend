@@ -481,16 +481,36 @@ async function processWebhook(
   });
 
   if (eventError) {
-    if (eventError.code === "23505") return Response.json({ ok: true });
-    console.error("Failed to store payment event", eventError);
-    throw new AppError(500, "INTERNAL_ERROR", "Failed to process webhook");
+    if (eventError.code === "23505") {
+      const { data: existing, error: existingError } = await admin
+        .from("payment_events")
+        .select("status")
+        .eq("provider", provider)
+        .eq("event_id", eventId)
+        .maybeSingle();
+      if (existingError) {
+        console.error("Failed to load payment event", existingError);
+        throw new AppError(500, "INTERNAL_ERROR", "Failed to process webhook");
+      }
+      // Only a processed event is truly a duplicate; a failed one must be retried.
+      if ((existing as { status: string } | null)?.status === "processed") {
+        return Response.json({ ok: true });
+      }
+    } else {
+      console.error("Failed to store payment event", eventError);
+      throw new AppError(500, "INTERNAL_ERROR", "Failed to process webhook");
+    }
   }
 
   try {
     await settlePayment(admin, paymentId, status, amountMinor, env);
     await admin
       .from("payment_events")
-      .update({ status: "processed", processed_at: new Date().toISOString() })
+      .update({
+        status: "processed",
+        error: null,
+        processed_at: new Date().toISOString()
+      })
       .eq("provider", provider)
       .eq("event_id", eventId);
   } catch (error) {

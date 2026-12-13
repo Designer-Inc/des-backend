@@ -349,5 +349,3 @@ catalog.get("/products/:productId", async (c) => {
 
   return c.json(mapProductDetail(data as unknown as ProductDetailRow, { includeInactive: false }));
 });
-
-// TODO: GET /designs, GET /designs/:id, GET /designs/mine, GET /search.

@@ -3,7 +3,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { z } from "zod";
 import type { AppEnv } from "../env";
 import { validateCanvas, type CanvasInput } from "../lib/design-canvas";
-import { lockCanvasFiles } from "../lib/file-locks";
+import { lockCanvasFiles, syncCanvasFiles } from "../lib/file-locks";
 import {
   assertPublishable,
   forkedTitle,
@@ -560,6 +560,10 @@ designs.patch("/designs/:designId", requireAuth, async (c) => {
   if (updateError || !updated) {
     console.error("Failed to update design", updateError);
     throw new AppError(500, "INTERNAL_ERROR", "Failed to update design");
+  }
+
+  if (body.canvas) {
+    await syncCanvasFiles(admin, design.id, body.canvas as { objects?: Array<{ fileId?: string }> });
   }
 
   const mapped = await mapDesigns(admin, [updated as unknown as DesignRow], user);

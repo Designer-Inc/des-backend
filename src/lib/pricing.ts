@@ -75,6 +75,32 @@ export function pickDiscountPercent(
   return pickDiscount(tiers, productId, quantity, now).percent;
 }
 
+export interface HolidayDiscount {
+  percent: number;
+  /** ISO end of the promotion. */
+  endsAt: string;
+}
+
+/**
+ * Store-wide promotion for GET /config: the live global tier with an end date
+ * that applies to a single item (min_quantity <= 1), highest percent first.
+ */
+export function activeHolidayDiscount(
+  tiers: DiscountTier[],
+  now: Date = new Date()
+): HolidayDiscount | null {
+  let best: HolidayDiscount | null = null;
+  for (const tier of tiers) {
+    if (tier.product_id !== null || !tier.ends_at || tier.min_quantity > 1) continue;
+    if (!isTierLive(tier, now)) continue;
+    const percent = Number(tier.discount_percent);
+    if (percent > 0 && (best === null || percent > best.percent)) {
+      best = { percent, endsAt: new Date(tier.ends_at).toISOString() };
+    }
+  }
+  return best;
+}
+
 /** Half-up rounding of `amount * percent / 100` without floating point money. */
 export function discountMinor(amountMinor: number, percent: number): number {
   const basisPoints = Math.round(percent * 100);

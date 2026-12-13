@@ -234,7 +234,6 @@ async function settlePayment(
     }
   }
 
-  if (status === "success" && payment.status === "success") return;
   if (status === "failed" && payment.status === "failed") return;
   if (status === "failed" && payment.status === "success") {
     throw new AppError(409, "INVALID_STATUS_TRANSITION", "Платіж уже успішний");
@@ -251,6 +250,13 @@ async function settlePayment(
     throw new AppError(500, "INTERNAL_ERROR", "Failed to settle payment");
   }
   const order = orderData as unknown as OrderRow;
+
+  // The payment may have been marked successful before order settlement failed.
+  if (status === "success" && payment.status === "success") {
+    if (order.status !== "paid") return;
+    await applyPaidOrder(admin, order, payment, env);
+    return;
+  }
 
   const now = new Date().toISOString();
   const { error: updateError } = await admin

@@ -70,7 +70,7 @@ app.use("*", async (c, next) => {
     return;
   }
   if (
-    ["/orders", "/users", "/notifications", "/admin", "/moderation", "/personalization", "/uploads", "/invoices", "/payments", "/auth"].some(
+    ["/orders", "/users", "/designs", "/notifications", "/admin", "/moderation", "/personalization", "/uploads", "/invoices", "/payments", "/auth"].some(
       (prefix) => path === prefix || path.startsWith(`${prefix}/`)
     )
   ) {

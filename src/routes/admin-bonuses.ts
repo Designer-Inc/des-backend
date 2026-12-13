@@ -173,13 +173,15 @@ adminBonuses.post("/admin/author-bonuses/:bonusId/mark-paid", async (c) => {
     after: { status: "paid", paidAt }
   });
 
-  await admin.from("notifications").insert({
+  // notification_type не має окремого значення для винагороди: це грошова подія.
+  const { error: notifyError } = await admin.from("notifications").insert({
     user_id: bonus.author_id,
-    type: "author_bonus",
+    type: "payment",
     title: "Винагороду виплачено",
     body: `Винагороду за дизайн нараховано й позначено як виплачену`,
     data: { bonusId: bonus.id }
   });
+  if (notifyError) console.error("Failed to notify author about bonus payout", notifyError);
 
   const context = await loadContext(admin, [updated as unknown as BonusRow]);
   return c.json(mapBonus(updated as unknown as BonusRow, context));

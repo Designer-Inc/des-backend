@@ -8,7 +8,9 @@ import { runIdempotent } from "../lib/idempotency";
 import { ensurePrintJob } from "../lib/print-jobs";
 import { decodeLiqPayData, liqpaySignature } from "../lib/liqpay";
 import { createPayment } from "../lib/payment";
+import { permissionsForRole } from "../lib/permissions";
 import { adminClient } from "../lib/supabase";
+import { timingSafeEqual } from "../lib/timing-safe";
 import { parseJson } from "../lib/validation";
 import { requireAuth } from "../middleware/auth";
 
@@ -307,21 +309,9 @@ payments.post("/orders/:orderId/payment", async (c) => {
   const user = c.get("user");
   const admin = adminClient(c.env);
   const orderId = c.req.param("orderId");
-  const raw = await c.req.text();
-  let body: unknown = {};
-  if (raw.trim()) {
-    try {
-      body = JSON.parse(raw);
-    } catch {
-      throw new AppError(400, "VALIDATION_ERROR", "Request body must be valid JSON");
-    }
-  }
-  const parsed = paymentSchema.safeParse(body);
-  if (!parsed.success) {
-    throw new AppError(422, "VALIDATION_ERROR", "Invalid payment request");
-  }
+  const body = await parseJson(c, paymentSchema, { optional: true });
 
-  return runIdempotent(c, "POST /orders/{id}/payment", parsed.data, async () => {
+  return runIdempotent(c, "POST /orders/{id}/payment", body, async () => {
     const { data: orderData, error: orderError } = await admin
       .from("orders")
       .select("id,order_number,status,payment_method,total_minor,currency")
@@ -454,14 +444,48 @@ payments.get("/payments/:paymentId", requireAuth, async (c) => {
   return c.json(mapPayment(payment));
 });
 
-payments.post("/dev/payments/:paymentId/complete", async (c) => {
-  if (c.env.DEMO_MODE !== "true") {
-    throw new AppError(404, "NOT_FOUND", "Not found");
+// Demo payment page: exists only with DEMO_MODE=true (checked before auth so the
+// route stays invisible otherwise). Only the order owner or a user with the
+// admin:orders permission may settle it; anyone else gets 404 so ids do not leak.
+payments.post(
+  "/dev/payments/:paymentId/complete",
+  async (c, next) => {
+    if (c.env.DEMO_MODE !== "true") {
+      throw new AppError(404, "NOT_FOUND", "Not found");
+    }
+    await next();
+  },
+  requireAuth,
+  async (c) => {
+    const user = c.get("user");
+    const admin = adminClient(c.env);
+    const paymentId = c.req.param("paymentId");
+    if (!z.guid().safeParse(paymentId).success) {
+      throw new AppError(404, "NOT_FOUND", "Платіж не знайдено");
+    }
+    const body = await parseJson(c, devCompleteSchema);
+
+    const payment = await loadPayment(admin, paymentId);
+    if (!permissionsForRole(user.role).includes("admin:orders")) {
+      const { data, error } = await admin
+        .from("orders")
+        .select("id")
+        .eq("id", payment.order_id)
+        .eq("user_id", user.id)
+        .maybeSingle();
+      if (error) {
+        console.error("Failed to check payment owner", error);
+        throw new AppError(500, "INTERNAL_ERROR", "Failed to settle payment");
+      }
+      if (!data) {
+        throw new AppError(404, "NOT_FOUND", "Платіж не знайдено");
+      }
+    }
+
+    await settlePayment(admin, paymentId, body.status, undefined, c.env);
+    return c.json({ ok: true });
   }
-  const body = await parseJson(c, devCompleteSchema);
-  await settlePayment(adminClient(c.env), c.req.param("paymentId"), body.status, undefined, c.env);
-  return c.json({ ok: true });
-});
+);
 
 async function processWebhook(
   admin: SupabaseClient,
@@ -526,7 +550,7 @@ payments.post("/webhooks/payments/:provider", async (c) => {
     if (!privateKey) {
       throw new AppError(401, "UNAUTHORIZED", "LiqPay private key is not configured");
     }
-    if (!data || !signature || (await liqpaySignature(data, privateKey)) !== signature) {
+    if (!data || !signature || !timingSafeEqual(await liqpaySignature(data, privateKey), signature)) {
       throw new AppError(401, "UNAUTHORIZED", "Invalid LiqPay signature");
     }
 

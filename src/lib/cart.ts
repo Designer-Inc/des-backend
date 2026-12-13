@@ -53,6 +53,10 @@ export interface CartQuote {
   subtotalMinor: number;
   discountMinor: number;
   deliveryMinor: number;
+  /** YYYY-MM-DD (Europe/Kyiv); null when no delivery point was chosen. */
+  estimatedDeliveryDate: string | null;
+  /** Delivery lands on or before Dec 31; null when no delivery point was chosen. */
+  arrivesBeforeNewYear: boolean | null;
   totalMinor: number;
   warnings: CartWarning[];
 }
@@ -132,6 +136,8 @@ interface FileRow {
 export interface QuoteOptions {
   userId: string | null;
   delivery?: { cityId: string; warehouseId: string; items?: CartItemInput[] } | null;
+  /** Clock for delivery estimates; tests inject a fixed instant. */
+  now?: Date;
 }
 
 function isOrderableStatus(status: string): boolean {
@@ -404,10 +410,13 @@ export async function quoteCart(
   const discountMinor = lines.reduce((sum, line) => sum + line.lineDiscountMinor, 0);
 
   let deliveryMinor = 0;
+  let estimatedDeliveryDate: string | null = null;
+  let arrivesBeforeNewYear: boolean | null = null;
   if (options.delivery) {
     const delivery = deliveryQuote(
       options.delivery.cityId,
-      options.delivery.warehouseId
+      options.delivery.warehouseId,
+      options.now
     );
     if (!delivery) {
       throw new AppError(422, "VALIDATION_ERROR", "Невідоме відділення доставки", [
@@ -415,6 +424,8 @@ export async function quoteCart(
       ]);
     }
     deliveryMinor = delivery.deliveryMinor;
+    estimatedDeliveryDate = delivery.estimatedDeliveryDate;
+    arrivesBeforeNewYear = delivery.arrivesBeforeNewYear;
   }
 
   return {
@@ -438,6 +449,8 @@ export async function quoteCart(
       subtotalMinor,
       discountMinor,
       deliveryMinor,
+      estimatedDeliveryDate,
+      arrivesBeforeNewYear,
       totalMinor: subtotalMinor - discountMinor + deliveryMinor,
       warnings: lines.flatMap((line) => line.warnings)
     },

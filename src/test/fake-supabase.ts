@@ -16,7 +16,7 @@ export function createFakeSupabase(tables: Tables, options: FakeOptions = {}) {
   function from(table: string) {
     const filters: ((row: Row) => boolean)[] = [];
     let mode: "select" | "insert" | "update" | "delete" = "select";
-    let payload: Row = {};
+    let payload: Row | Row[] = {};
     let head = false;
     let error: { code: string; message: string } | null = null;
 
@@ -29,10 +29,13 @@ export function createFakeSupabase(tables: Tables, options: FakeOptions = {}) {
           error = failure;
           return { data: [] as Row[], count: 0 };
         }
-        const base = { id: crypto.randomUUID(), created_at: new Date().toISOString(), ...payload };
-        const row = options.onInsert?.[table]?.(base, tables) ?? base;
-        rows().push(row);
-        return { data: [row], count: 1 };
+        const values = Array.isArray(payload) ? (payload as Row[]) : [payload];
+        const inserted = values.map((value) => {
+          const base = { id: crypto.randomUUID(), created_at: new Date().toISOString(), ...value };
+          return options.onInsert?.[table]?.(base, tables) ?? base;
+        });
+        rows().push(...inserted);
+        return { data: inserted, count: inserted.length };
       }
       if (mode === "update") {
         const changed = rows().filter((row) => filters.every((f) => f(row)));
@@ -54,7 +57,7 @@ export function createFakeSupabase(tables: Tables, options: FakeOptions = {}) {
         head = Boolean(opts?.head);
         return builder;
       },
-      insert: (value: Row) => {
+      insert: (value: Row | Row[]) => {
         mode = "insert";
         payload = value;
         return builder;

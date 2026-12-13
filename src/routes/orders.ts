@@ -9,12 +9,12 @@ import {
   requireCompanyProfile,
   type InvoiceOrder
 } from "../lib/invoice-service";
+import { bonusForLine, rootAuthorId } from "../lib/author-bonus";
 import { quoteCart, type CartItemInput, type QuotedLine } from "../lib/cart";
 import { sendUserEmail } from "../lib/email";
 import { AppError } from "../lib/errors";
 import { lockCanvasFiles } from "../lib/file-locks";
 import { runIdempotent } from "../lib/idempotency";
-import { discountMinor } from "../lib/pricing";
 import { mapShipment, type ShipmentRow } from "../lib/shipment";
 import { adminClient } from "../lib/supabase";
 import type { PublicUser } from "../lib/types";
@@ -493,6 +493,12 @@ orders.post("/orders", async (c) => {
       const order = orderData as unknown as OrderRow;
       orderId = order.id;
 
+      const rootAuthors = new Map<string, string | null>();
+      for (const line of lines) {
+        if (!line.designId || rootAuthors.has(line.designId)) continue;
+        rootAuthors.set(line.designId, await rootAuthorId(admin, line.designId));
+      }
+
       const itemRows = lines.map((line) => ({
         order_id: order.id,
         position: line.position,
@@ -508,12 +514,14 @@ orders.post("/orders", async (c) => {
         is_sample: line.isSample,
         personalization_list_id: line.personalizationListId ?? null,
         personalization_text_element_id: line.personalizationTextElementId ?? null,
-        author_bonus_minor:
-          line.designAuthorId &&
-          line.designAuthorId !== user.id &&
-          !line.needsSnapshot
-            ? discountMinor(line.lineTotalMinor, line.authorBonusPercent)
-            : 0
+        author_bonus_minor: line.designId
+          ? bonusForLine(
+              rootAuthors.get(line.designId) ?? null,
+              user.id,
+              line.lineTotalMinor,
+              line.authorBonusPercent
+            )
+          : 0
       }));
 
       const { error: itemError } = await admin.from("order_items").insert(itemRows);

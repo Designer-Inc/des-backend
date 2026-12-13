@@ -2,6 +2,7 @@ import { Hono } from "hono";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { z } from "zod";
 import type { AppEnv } from "../env";
+import { rootAuthorId } from "../lib/author-bonus";
 import { sendUserEmail } from "../lib/email";
 import { AppError } from "../lib/errors";
 import { runIdempotent } from "../lib/idempotency";
@@ -94,36 +95,6 @@ async function loadPayment(
     throw new AppError(404, "NOT_FOUND", "Платіж не знайдено");
   }
   return data as unknown as PaymentRow;
-}
-
-async function rootAuthorId(
-  admin: SupabaseClient,
-  designId: string
-): Promise<string | null> {
-  let current: string | null = designId;
-  let author: string | null = null;
-
-  for (let step = 0; step < 50 && current; step += 1) {
-    const { data, error } = await admin
-      .from("designs")
-      .select("author_id,forked_from_id")
-      .eq("id", current)
-      .maybeSingle();
-    if (error) {
-      console.error("Failed to resolve design root", error);
-      return author;
-    }
-    if (!data) return author;
-
-    const row = data as unknown as {
-      author_id: string;
-      forked_from_id: string | null;
-    };
-    author = row.author_id;
-    current = row.forked_from_id;
-  }
-
-  return author;
 }
 
 export interface PaidOrder {

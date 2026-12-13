@@ -1,5 +1,5 @@
 // Мінімальна підміна query builder Supabase для тестів маршрутів:
-// select/insert/update/delete, фільтри eq/in/is/not, order/limit/range ігноруються.
+// select/insert/update/delete, фільтри eq/in/is/not, order/limit/range/or ігноруються.
 export type Row = Record<string, unknown>;
 export type Tables = Record<string, Row[]>;
 
@@ -84,6 +84,8 @@ export function createFakeSupabase(tables: Tables, options: FakeOptions = {}) {
         filters.push((row) => (row[column] ?? null) === value);
         return builder;
       },
+      // PostgREST or-filters are not parsed: every row passes, tests seed only relevant rows.
+      or: () => builder,
       order: () => builder,
       limit: () => builder,
       range: () => builder,

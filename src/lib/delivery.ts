@@ -150,10 +150,11 @@ export function resolveDelivery(cityId: string, warehouseId: string): ResolvedDe
   return { method: methodById(warehouse.type), warehouse };
 }
 
-export function deliveryQuote(cityId: string, warehouseId: string) {
+export function deliveryQuote(cityId: string, warehouseId: string, now: Date = new Date()) {
   const resolved = resolveDelivery(cityId, warehouseId);
   if (!resolved) return null;
 
+  const eta = deliveryEta(now, resolved.method.estimatedDaysMax);
   return {
     cityId,
     warehouseId,
@@ -161,6 +162,93 @@ export function deliveryQuote(cityId: string, warehouseId: string) {
     deliveryMinor: resolved.method.priceMinor,
     currency: "UAH",
     estimatedDaysMin: resolved.method.estimatedDaysMin,
-    estimatedDaysMax: resolved.method.estimatedDaysMax
+    estimatedDaysMax: resolved.method.estimatedDaysMax,
+    estimatedDeliveryDate: eta.estimatedDeliveryDate,
+    arrivesBeforeNewYear: eta.arrivesBeforeNewYear
   };
+}
+
+// --- Holiday ETA ("Встигнемо до свят?") ---------------------------------
+
+/** Print shop lead time in business days (Mon-Fri) before handing to the carrier. */
+export const PRODUCTION_LEAD_BUSINESS_DAYS = 2;
+const KYIV_TZ = "Europe/Kyiv";
+const kyivDateFormat = new Intl.DateTimeFormat("en-CA", {
+  timeZone: KYIV_TZ,
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit"
+});
+
+/** Calendar date (YYYY-MM-DD) of an instant in Kyiv. */
+export function kyivDate(now: Date): string {
+  return kyivDateFormat.format(now);
+}
+
+// Calendar dates are handled as UTC midnights so day arithmetic has no DST jumps.
+function parseDay(day: string): Date {
+  return new Date(`${day}T00:00:00Z`);
+}
+
+function formatDay(date: Date): string {
+  return date.toISOString().slice(0, 10);
+}
+
+/** Moves forward by `count` days that satisfy `counts`, starting the day after `from`. */
+function addCountedDays(from: Date, count: number, counts: (weekday: number) => boolean): Date {
+  const date = new Date(from);
+  let left = count;
+  while (left > 0) {
+    date.setUTCDate(date.getUTCDate() + 1);
+    if (counts(date.getUTCDay())) left -= 1;
+  }
+  return date;
+}
+
+const isBusinessDay = (weekday: number) => weekday !== 0 && weekday !== 6;
+/** Nova Poshta delivers Monday to Saturday. */
+const isCarrierDay = (weekday: number) => weekday !== 0;
+
+/** Estimated delivery date for an order placed on a Kyiv calendar day. */
+export function estimateDeliveryDay(orderDay: string, estimatedDaysMax: number): string {
+  const produced = addCountedDays(parseDay(orderDay), PRODUCTION_LEAD_BUSINESS_DAYS, isBusinessDay);
+  return formatDay(addCountedDays(produced, estimatedDaysMax, isCarrierDay));
+}
+
+export interface DeliveryEta {
+  /** YYYY-MM-DD in Europe/Kyiv. */
+  estimatedDeliveryDate: string;
+  /** Delivery date is on or before Dec 31 of the year the order is placed (Kyiv). */
+  arrivesBeforeNewYear: boolean;
+}
+
+/**
+ * Latest delivery estimate: production lead time in business days, then the
+ * carrier's slowest estimate counted without Sundays.
+ */
+export function deliveryEta(now: Date, estimatedDaysMax: number): DeliveryEta {
+  const today = kyivDate(now);
+  const estimatedDeliveryDate = estimateDeliveryDay(today, estimatedDaysMax);
+  return {
+    estimatedDeliveryDate,
+    arrivesBeforeNewYear: estimatedDeliveryDate <= `${today.slice(0, 4)}-12-31`
+  };
+}
+
+/**
+ * Last Kyiv order date that still arrives by Dec 31 with the slowest standard
+ * method. Only defined in December; null for the rest of the year. The date may
+ * already be in the past late in the month.
+ */
+export function newYearOrderDeadline(now: Date): string | null {
+  const today = kyivDate(now);
+  if (today.slice(5, 7) !== "12") return null;
+
+  const newYearEve = `${today.slice(0, 4)}-12-31`;
+  const slowest = Math.max(...DELIVERY_METHODS.map((method) => method.estimatedDaysMax));
+  const day = parseDay(newYearEve);
+  while (estimateDeliveryDay(formatDay(day), slowest) > newYearEve) {
+    day.setUTCDate(day.getUTCDate() - 1);
+  }
+  return formatDay(day);
 }

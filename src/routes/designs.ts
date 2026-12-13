@@ -470,6 +470,11 @@ designs.get("/designs/:designId", async (c) => {
   const viewerId = await optionalUserId(c);
   const viewer = viewerId ? await loadUserProfile(admin, viewerId) : null;
 
+  const isPublicView =
+    design.status === "published" &&
+    viewerId !== design.author_id &&
+    !(viewer && staffRole(viewer.role));
+
   if (design.status !== "published") {
     if (!viewerId) {
       throw new AppError(404, "NOT_FOUND", "Дизайн не знайдено");
@@ -477,13 +482,16 @@ designs.get("/designs/:designId", async (c) => {
     if (viewerId !== design.author_id && !(viewer && staffRole(viewer.role))) {
       throw new AppError(404, "NOT_FOUND", "Дизайн не знайдено");
     }
-  } else if (viewerId !== design.author_id && !(viewer && staffRole(viewer.role))) {
+  } else if (isPublicView) {
     // FR-04: публічний перегляд рахується, власник і персонал свої перегляди не додають.
     const { error: viewError } = await admin.rpc("increment_design_view_count", {
       p_design_id: design.id
     });
     if (viewError) console.error("Failed to increment design view count", viewError);
   }
+
+  // Приватні відповіді не можна віддавати спільним кешам (PRODUCT_SPEC 7.7).
+  if (!isPublicView) c.header("Cache-Control", "private, no-store");
 
   const mapped = await mapDesigns(admin, [design]);
   return c.json(mapped[0]);

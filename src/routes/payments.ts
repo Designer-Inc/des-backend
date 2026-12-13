@@ -273,6 +273,16 @@ async function settlePayment(
     throw new AppError(500, "INTERNAL_ERROR", "Failed to settle payment");
   }
 
+  if (status === "success" && order.status === "pending_payment") {
+    // The DB trigger that used to log this is skipped for service-role writes.
+    await admin.from("order_status_history").insert({
+      order_id: order.id,
+      from_status: "pending_payment",
+      to_status: "paid",
+      note: "Оплату підтверджено"
+    });
+  }
+
   if (status === "success") {
     await applyPaidOrder(admin, order, payment, env);
   } else if (env) {

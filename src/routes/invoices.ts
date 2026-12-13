@@ -1,5 +1,4 @@
 import { Hono } from "hono";
-import type { Context } from "hono";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { z } from "zod";
 import type { AppEnv } from "../env";
@@ -23,6 +22,7 @@ import {
   type InvoiceOrder
 } from "../lib/invoice-service";
 import { adminClient } from "../lib/supabase";
+import { parseJson } from "../lib/validation";
 import { requireAuth } from "../middleware/auth";
 
 const createSchema = z.object({
@@ -41,32 +41,6 @@ function uuidOr404(raw: string, message: string): string {
   const parsed = idSchema.safeParse(raw);
   if (!parsed.success) throw new AppError(404, "NOT_FOUND", message);
   return parsed.data;
-}
-
-/** Тіло необов'язкове: порожнє означає `{}`, зіпсований JSON це 400. */
-async function readOptionalBody(c: Context<AppEnv>): Promise<z.infer<typeof createSchema>> {
-  const raw = await c.req.text();
-  let json: unknown = {};
-  if (raw.trim() !== "") {
-    try {
-      json = JSON.parse(raw);
-    } catch {
-      throw new AppError(400, "VALIDATION_ERROR", "Request body must be valid JSON");
-    }
-  }
-  const result = createSchema.safeParse(json ?? {});
-  if (!result.success) {
-    throw new AppError(
-      422,
-      "VALIDATION_ERROR",
-      "Request validation failed",
-      result.error.issues.map((issue) => ({
-        field: issue.path.map(String).join(".") || undefined,
-        message: issue.message
-      }))
-    );
-  }
-  return result.data;
 }
 
 async function loadOrder(admin: SupabaseClient, orderId: string): Promise<InvoiceOrder | null> {
@@ -105,7 +79,7 @@ async function loadInvoiceByOrder(admin: SupabaseClient, orderId: string): Promi
 
 invoices.post("/orders/:orderId/invoice", requireAuth, async (c) => {
   const orderId = uuidOr404(c.req.param("orderId"), "Замовлення не знайдено");
-  const body = await readOptionalBody(c);
+  const body = await parseJson(c, createSchema, { optional: true });
   const user = c.get("user");
 
   return runIdempotent(c, `POST /orders/${orderId}/invoice`, body, async () => {

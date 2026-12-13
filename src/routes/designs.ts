@@ -208,9 +208,15 @@ async function validateDesignInput(
   }
 }
 
+export interface DesignViewer {
+  id: string;
+  role: string;
+}
+
 export async function mapDesigns(
   admin: SupabaseClient,
-  rows: DesignRow[]
+  rows: DesignRow[],
+  viewer: DesignViewer | null = null
 ) {
   if (rows.length === 0) return [];
 
@@ -243,6 +249,8 @@ export async function mapDesigns(
 
   return rows.map((row) => {
     const product = productMap.get(row.base_product_id);
+    const privileged =
+      viewer !== null && (viewer.id === row.author_id || staffRole(viewer.role));
     return {
       id: row.id,
       title: row.title,
@@ -272,13 +280,18 @@ export async function mapDesigns(
       publishedAt: row.published_at,
       createdAt: row.created_at,
       updatedAt: row.updated_at,
-      authorBonusPercent: Number(row.author_bonus_percent),
+      // OpenAPI: бонус і версія прав видимі лише власнику та персоналу.
+      ...(privileged
+        ? {
+            authorBonusPercent: Number(row.author_bonus_percent),
+            rightsConfirmedAt: row.rights_confirmed_at,
+            rightsDocumentVersion: row.rights_document_version
+          }
+        : {}),
       currentVersionId: row.current_version_id,
       canvas: row.canvas,
       rejectionReason: row.rejection_reason,
       hiddenReason: row.hidden_reason,
-      rightsConfirmedAt: row.rights_confirmed_at,
-      rightsDocumentVersion: row.rights_document_version,
       forkedFromId: row.forked_from_id,
       files: []
     };
@@ -386,7 +399,7 @@ designs.get("/designs/mine", requireAuth, async (c) => {
 
   const total = count ?? 0;
   return c.json({
-    items: await mapDesigns(admin, (data ?? []) as unknown as DesignRow[]),
+    items: await mapDesigns(admin, (data ?? []) as unknown as DesignRow[], user),
     page,
     limit,
     total,
@@ -445,7 +458,7 @@ designs.post("/designs", requireAuth, async (c) => {
     );
   }
 
-  const mapped = await mapDesigns(admin, [design]);
+  const mapped = await mapDesigns(admin, [design], user);
   return c.json(mapped[0], 201);
 });
 
@@ -493,7 +506,7 @@ designs.get("/designs/:designId", async (c) => {
   // Приватні відповіді не можна віддавати спільним кешам (PRODUCT_SPEC 7.7).
   if (!isPublicView) c.header("Cache-Control", "private, no-store");
 
-  const mapped = await mapDesigns(admin, [design]);
+  const mapped = await mapDesigns(admin, [design], viewer);
   return c.json(mapped[0]);
 });
 
@@ -549,7 +562,7 @@ designs.patch("/designs/:designId", requireAuth, async (c) => {
     throw new AppError(500, "INTERNAL_ERROR", "Failed to update design");
   }
 
-  const mapped = await mapDesigns(admin, [updated as unknown as DesignRow]);
+  const mapped = await mapDesigns(admin, [updated as unknown as DesignRow], user);
   return c.json(mapped[0]);
 });
 
@@ -686,7 +699,7 @@ designs.post("/designs/:designId/publish", requireAuth, async (c) => {
     console.error("Failed to store design rights consent", consentError);
   }
 
-  const mapped = await mapDesigns(admin, [updatedRows[0]]);
+  const mapped = await mapDesigns(admin, [updatedRows[0]], user);
   return c.json(mapped[0]);
 });
 
@@ -747,7 +760,7 @@ designs.post("/designs/:designId/fork", requireAuth, async (c) => {
     console.error("Failed to increment design copies count", counterError);
   }
 
-  const mapped = await mapDesigns(admin, [copy]);
+  const mapped = await mapDesigns(admin, [copy], user);
   return c.json(mapped[0], 201);
 });
 

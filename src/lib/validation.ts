@@ -2,13 +2,32 @@ import type { Context } from "hono";
 import type { ZodType } from "zod";
 import { AppError } from "./errors";
 
-export async function parseJson<T>(c: Context, schema: ZodType<T>): Promise<T> {
+export interface ParseJsonOptions {
+  /** Empty body (or JSON `null`) is treated as `{}` instead of malformed JSON. */
+  optional?: boolean;
+}
+
+/**
+ * Reads and validates a JSON body. Malformed JSON is 400 VALIDATION_ERROR,
+ * a body that fails the schema is 422 VALIDATION_ERROR with field details.
+ */
+export async function parseJson<T>(
+  c: Context,
+  schema: ZodType<T>,
+  options: ParseJsonOptions = {}
+): Promise<T> {
+  const text = await c.req.text();
   let raw: unknown;
 
-  try {
-    raw = await c.req.json();
-  } catch {
-    throw new AppError(400, "VALIDATION_ERROR", "Request body must be valid JSON");
+  if (options.optional && text.trim() === "") {
+    raw = {};
+  } else {
+    try {
+      raw = JSON.parse(text);
+    } catch {
+      throw new AppError(400, "VALIDATION_ERROR", "Request body must be valid JSON");
+    }
+    if (options.optional && raw === null) raw = {};
   }
 
   const result = schema.safeParse(raw);

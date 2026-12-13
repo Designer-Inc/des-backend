@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { app } from "../app";
 
 describe("delivery directory", () => {
@@ -117,5 +117,39 @@ describe("delivery methods", () => {
   ])("rejects city %s with point %s", async (cityId, warehouseId) => {
     const response = await quote(cityId, warehouseId);
     expect(response.status).toBe(422);
+  });
+});
+
+describe("holiday delivery estimate", () => {
+  afterEach(() => vi.useRealTimers());
+
+  it("returns the delivery date in /delivery/quote", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-25T10:00:00Z"));
+    const response = await app.request("/delivery/quote", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ cityId: "city-kyiv", warehouseId: "city-kyiv-branch-1" })
+    });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      estimatedDeliveryDate: "2027-01-01",
+      arrivesBeforeNewYear: false
+    });
+  });
+
+  it("exposes the New Year order deadline in /config during December", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-13T10:00:00Z"));
+    const december = (await (await app.request("/config", {}, {})).json()) as {
+      holiday: { newYearOrderDeadline: string | null };
+    };
+    expect(december.holiday).toMatchObject({ newYearOrderDeadline: "2026-12-24" });
+
+    vi.setSystemTime(new Date("2027-02-01T10:00:00Z"));
+    const february = (await (await app.request("/config", {}, {})).json()) as {
+      holiday: { newYearOrderDeadline: string | null };
+    };
+    expect(february.holiday).toMatchObject({ newYearOrderDeadline: null });
   });
 });

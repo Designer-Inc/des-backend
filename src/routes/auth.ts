@@ -197,6 +197,8 @@ auth.post(
 auth.post("/auth/refresh", async (c) => {
   const refreshToken = readRefreshCookie(c);
   if (!refreshToken) {
+    // A stale session hint would make the frontend retry on every page load.
+    clearRefreshCookie(c);
     throw new AppError(401, "UNAUTHORIZED", "Missing refresh token");
   }
 

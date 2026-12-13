@@ -95,8 +95,26 @@ function allowedMime(kind: string, mime: string): boolean {
   return mime.startsWith("image/") || mime === "application/pdf";
 }
 
-function mapFile(env: AppEnv["Bindings"], row: FileRow) {
-  return {
+/**
+ * `filename` мусить бути ASCII (ByteString), інакше `Response` кидає TypeError
+ * на кирилиці. Повне ім'я передаємо через RFC 5987 `filename*`.
+ */
+export function contentDisposition(name: string): string {
+  const fallback = name.replace(/[^\x20-\x7e]/g, "_").replace(/["\\]/g, "_").trim() || "download";
+  let encoded: string;
+  try {
+    encoded = encodeURIComponent(name).replace(
+      /[!'()*]/g,
+      (char) => `%${char.charCodeAt(0).toString(16).toUpperCase()}`
+    );
+  } catch {
+    // Lone surrogates are not encodable; the ASCII fallback is still valid.
+    encoded = encodeURIComponent(fallback);
+  }
+  return `inline; filename="${fallback}"; filename*=UTF-8''${encoded}`;
+}
+
+function mapFile(env: AppEnv["Bindings"], row: FileRow) {  return {
     id: row.id,
     kind: row.kind,
     status: row.status,
@@ -363,7 +381,7 @@ uploads.get("/files/:fileId", async (c) => {
       "content-type": file.mime_type,
       "cache-control": publicFile ? "public, max-age=3600" : "private, no-store",
       vary: "Authorization",
-      "content-disposition": `inline; filename="${file.original_name.replace(/"/g, "")}"`
+      "content-disposition": contentDisposition(file.original_name)
     }
   });
 });

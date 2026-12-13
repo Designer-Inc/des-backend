@@ -43,10 +43,15 @@ export async function runIdempotent(
   c: Context<AppEnv>,
   endpoint: string,
   requestBody: unknown,
-  handler: () => Promise<IdempotentResult>
+  handler: () => Promise<IdempotentResult>,
+  required = true
 ): Promise<Response> {
   const key = c.req.header("idempotency-key");
   if (!key) {
+    if (!required) {
+      const result = await handler();
+      return c.json(result.body, result.status);
+    }
     throw new AppError(422, "VALIDATION_ERROR", "Заголовок Idempotency-Key обов'язковий", [
       { field: "Idempotency-Key", message: "required" }
     ]);

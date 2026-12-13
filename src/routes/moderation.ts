@@ -95,7 +95,11 @@ function chooseVersion(design: DesignRow, versions: VersionRow[]): VersionRow | 
   return own.find((version) => version.id === design.current_version_id) ?? own[0] ?? null;
 }
 
-async function loadModerationDesigns(admin: SupabaseClient, rows: DesignRow[]) {
+async function loadModerationDesigns(
+  admin: SupabaseClient,
+  rows: DesignRow[],
+  viewer: { id: string; role: string }
+) {
   if (rows.length === 0) return [];
 
   const ids = rows.map((row) => row.id);
@@ -158,7 +162,7 @@ async function loadModerationDesigns(admin: SupabaseClient, rows: DesignRow[]) {
     reportCounts.set(report.design_id, (reportCounts.get(report.design_id) ?? 0) + 1);
   }
 
-  const mapped = await mapDesigns(admin, rows);
+  const mapped = await mapDesigns(admin, rows, viewer);
   return mapped.flatMap((design) => {
     const version = chosen.get(design.id);
     // Дизайн поза чернеткою завжди має версію; без неї елемент черги не має сенсу.
@@ -245,7 +249,7 @@ moderation.get("/moderation/designs", async (c) => {
   const rows = (data ?? []) as unknown as DesignRow[];
   const total = count ?? 0;
   return c.json({
-    items: await loadModerationDesigns(admin, rows),
+    items: await loadModerationDesigns(admin, rows, c.get("user")),
     page,
     limit,
     total,
@@ -256,7 +260,7 @@ moderation.get("/moderation/designs", async (c) => {
 moderation.get("/moderation/designs/:designId", async (c) => {
   const admin = adminClient(c.env);
   const design = await loadDesignRow(admin, c.req.param("designId"));
-  const [item] = await loadModerationDesigns(admin, [design]);
+  const [item] = await loadModerationDesigns(admin, [design], c.get("user"));
   if (!item) throw new AppError(404, "NOT_FOUND", "Дизайн не знайдено");
   return c.json(item);
 });
@@ -414,7 +418,7 @@ moderation.post("/moderation/designs/:designId/decision", async (c) => {
   const design = await loadDesignRow(admin, c.req.param("designId"));
 
   const updated = await applyDesignDecision(admin, c.get("user").id, design, body, c.env);
-  const [item] = await loadModerationDesigns(admin, [updated]);
+  const [item] = await loadModerationDesigns(admin, [updated], c.get("user"));
   if (!item) throw new AppError(404, "NOT_FOUND", "Дизайн не знайдено");
   return c.json(item);
 });
@@ -469,7 +473,11 @@ moderation.get("/moderation/orders", async (c) => {
       ? await admin.from("designs").select("*").in("id", designIds)
       : { data: [], error: null };
   if (designRows.error) fail("Failed to load order designs", designRows.error);
-  const designs = await mapDesigns(admin, (designRows.data ?? []) as unknown as DesignRow[]);
+  const designs = await mapDesigns(
+    admin,
+    (designRows.data ?? []) as unknown as DesignRow[],
+    c.get("user")
+  );
   const designById = new Map(designs.map((design) => [design.id, design]));
 
   const latestPayment = new Map<string, PaymentRow>();
@@ -590,7 +598,7 @@ moderation.post("/moderation/orders/:orderId/decision", async (c) => {
     }
 
     return { status: 200 as const, body: await loadAdminOrder(admin, order.id) };
-  });
+  }, false);
 });
 
 // ---------------------------------------------------------------------------

@@ -1,4 +1,4 @@
--- Synced from des-docs@contract-v1.3.0. Do not edit. Update des-docs first.
+-- Synced from des-docs@contract-v1.4.0. Do not edit. Update des-docs first.
 -- =============================================================================
 -- «Дизайнер»: демо-дані для локальної розробки та staging
 --

@@ -1,4 +1,4 @@
--- Synced from des-docs@contract-v1.3.0. Do not edit. Update des-docs first.
+-- Synced from des-docs@contract-v1.4.0. Do not edit. Update des-docs first.
 -- =============================================================================
 -- «Дизайнер»: повна схема PostgreSQL 15+ для Supabase
 -- Версія: 1.0 (05.11.2026)
@@ -75,7 +75,7 @@ create type public.user_status as enum ('active', 'blocked', 'deleted');
 
 create type public.file_kind as enum (
   'artwork', 'vector', 'brand_asset', 'personalization_list',
-  'print_file', 'product_image', 'preview', 'invoice'
+  'print_file', 'product_image', 'preview', 'avatar', 'invoice'
 );
 create type public.file_status as enum ('pending', 'ready', 'failed', 'deleted');
 create type public.file_visibility as enum ('public', 'private');
@@ -278,7 +278,11 @@ create table public.discount_tiers (
   min_quantity      integer not null check (min_quantity >= 1),
   discount_percent  numeric(5,2) not null check (discount_percent between 0 and 100),
   is_active         boolean not null default true,
-  created_at        timestamptz not null default now()
+  starts_at         timestamptz,            -- null = діє від створення
+  ends_at           timestamptz,            -- null = безстроково (акції: новорічна −10%)
+  created_at        timestamptz not null default now(),
+  constraint discount_tiers_schedule_chk
+    check (starts_at is null or ends_at is null or starts_at < ends_at)
 );
 
 create unique index discount_tiers_scope_uq

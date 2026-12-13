@@ -1,4 +1,4 @@
-# Synced from des-docs@contract-v1.3.0. Do not edit. Update des-docs first.
+# Synced from des-docs@contract-v1.4.0. Do not edit. Update des-docs first.
 openapi: 3.0.3
 info:
   title: «Дизайнер» API
@@ -119,7 +119,11 @@ paths:
             Set-Cookie:
               schema:
                 type: string
-              description: refresh_token=...; HttpOnly; Secure; SameSite=Lax; Path=/
+              description: |
+                refresh_token=...; HttpOnly; Secure; SameSite=Lax; Path=/
+                та підказка для фронтенду des_session=1; Secure; SameSite=Lax; Path=/; Max-Age=604800
+                (без HttpOnly, секретів не містить; знімається разом із refresh-cookie при logout
+                або невдалому refresh). Фронтенд не викликає /auth/refresh, якщо підказки немає.
           content:
             application/json:
               schema:
@@ -3103,6 +3107,36 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/FileRule'
+        holiday:
+          $ref: '#/components/schemas/HolidayConfig'
+
+    HolidayConfig:
+      type: object
+      description: Сезонні дані для новорічної акції. Усі поля можуть бути null поза сезоном.
+      required: [newYearOrderDeadline, discount]
+      properties:
+        newYearOrderDeadline:
+          type: string
+          format: date
+          nullable: true
+          description: |
+            Останній день замовлення (Europe/Kyiv), коли найповільніший стандартний
+            спосіб доставки ще встигає до 31 грудня. Не null лише з 1 по 31 грудня;
+            після настання дати лишається заданим — клієнт порівнює з сьогоднішньою датою.
+          example: '2026-12-24'
+        discount:
+          type: object
+          nullable: true
+          description: Активна глобальна знижка з датою завершення, що діє на будь-яку кількість (min_quantity <= 1).
+          required: [percent, endsAt]
+          properties:
+            percent:
+              type: number
+              example: 10
+            endsAt:
+              type: string
+              format: date-time
+              example: '2027-01-07T21:59:59.000Z'
 
     FileRule:
       type: object
@@ -3402,6 +3436,11 @@ components:
           format: float
         isActive:
           type: boolean
+        endsAt:
+          type: string
+          format: date-time
+          nullable: true
+          description: Кінець дії знижки для обмежених у часі акцій; null для постійних рівнів.
 
     ProductList:
       allOf:
@@ -4337,6 +4376,20 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/CartWarning'
+        estimatedDeliveryDate:
+          type: string
+          format: date
+          nullable: true
+          description: Як у DeliveryQuote; null, якщо пункт доставки не вказано.
+        arrivesBeforeNewYear:
+          type: boolean
+          nullable: true
+          description: Як у DeliveryQuote; null, якщо пункт доставки не вказано.
+        discountEndsAt:
+          type: string
+          format: date-time
+          nullable: true
+          description: Найраніший кінець обмеженої в часі знижки, застосованої до будь-якого рядка; null для постійних знижок.
 
     DeliveryQuoteRequest:
       type: object
@@ -4370,6 +4423,14 @@ components:
         estimatedDaysMax:
           type: integer
           nullable: true
+        estimatedDeliveryDate:
+          type: string
+          format: date
+          description: Орієнтовна дата доставки (Europe/Kyiv) з урахуванням 2 робочих днів виробництва; неділі пропускаються.
+          example: '2026-12-18'
+        arrivesBeforeNewYear:
+          type: boolean
+          description: Чи прийде замовлення до 31 грудня року, в якому його оформлено.
 
     DeliveryMethod:
       type: object

@@ -590,7 +590,7 @@ moderation.post("/moderation/orders/:orderId/decision", async (c) => {
     }
 
     return { status: 200 as const, body: await loadAdminOrder(admin, order.id) };
-  });
+  }, false);
 });
 
 // ---------------------------------------------------------------------------

@@ -35,4 +35,21 @@ describe("syncCanvasFiles", () => {
 
     expect(tables.design_files).toEqual([]);
   });
+
+  it("keeps the old files when the insert fails", async () => {
+    const tables = {
+      design_files: [{ design_id: "d1", file_id: "old", role: "artwork" }]
+    };
+    await syncCanvasFiles(
+      createFakeSupabase(tables, {
+        insertError: { design_files: { code: "500", message: "boom" } }
+      }) as unknown as SupabaseClient,
+      "d1",
+      { objects: [{ fileId: "new" }] }
+    );
+
+    expect(tables.design_files).toEqual([
+      { design_id: "d1", file_id: "old", role: "artwork" }
+    ]);
+  });
 });

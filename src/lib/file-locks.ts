@@ -11,22 +11,40 @@ export async function syncCanvasFiles(
   canvas: { objects?: Array<{ fileId?: string }> }
 ): Promise<void> {
   const ids = canvasFileIds(canvas);
-  const { error: deleteError } = await admin
+  const { data: currentRows, error: readError } = await admin
     .from("design_files")
-    .delete()
+    .select("file_id")
     .eq("design_id", designId)
     .eq("role", "artwork");
-  if (deleteError) {
-    console.error("Failed to clear design files", deleteError);
+  if (readError) {
+    console.error("Failed to read design files", readError);
     return;
   }
-  if (ids.length === 0) return;
-
-  const { error } = await admin.from("design_files").insert(
-    ids.map((fileId) => ({ design_id: designId, file_id: fileId, role: "artwork" }))
+  const current = new Set(
+    ((currentRows ?? []) as Array<{ file_id: string }>).map((row) => row.file_id)
   );
-  if (error && error.code !== "23505") {
-    console.error("Failed to sync design files", error);
+
+  // Insert first: a failed insert must not leave the design without its files.
+  const missing = ids.filter((fileId) => !current.has(fileId));
+  if (missing.length > 0) {
+    const { error } = await admin.from("design_files").insert(
+      missing.map((fileId) => ({ design_id: designId, file_id: fileId, role: "artwork" }))
+    );
+    if (error && error.code !== "23505") {
+      console.error("Failed to sync design files", error);
+      return;
+    }
+  }
+
+  const stale = [...current].filter((fileId) => !ids.includes(fileId));
+  if (stale.length > 0) {
+    const { error } = await admin
+      .from("design_files")
+      .delete()
+      .eq("design_id", designId)
+      .eq("role", "artwork")
+      .in("file_id", stale);
+    if (error) console.error("Failed to remove stale design files", error);
   }
 }
 

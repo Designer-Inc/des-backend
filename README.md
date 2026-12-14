@@ -205,12 +205,11 @@ wrangler secret put SUPABASE_SERVICE_ROLE_KEY
 - `sync-contract.sh` створює початкову міграцію лише якщо її ще немає.
 - Перевірка: `bun run check`, потім smoke на staging.
 
-## Межі каркаса
+## Межі поточної версії
 
-- Products реалізовані read-only: list/detail. Немає designs, uploads, cart, delivery, orders, moderation, admin.
-- Немає реальних LiqPay, Nova Poshta, Resend, R2, print worker.
+- Платіжний провайдер, доставка, email і рендер друку працюють як заглушки (`PAYMENT_PROVIDER`, `DELIVERY_PROVIDER`, `EMAIL_PROVIDER`, `PRINT_RENDERER`).
 - Немає RLS-тестів і e2e.
-- CI + auto-deploy на `main` для Worker `des-backend`.
+- Автоматична зона друку, PDF-експорт і рендер файлів для кожного імені входять у v1.1.
 
 ## Деплой
 
@@ -221,3 +220,18 @@ bun run deploy
 ```
 
 Перед деплоєм перевірте `wrangler.toml`, secrets і `APP_ORIGIN`. Не деплойте з `.dev.vars`.
+
+## Команда
+
+Склад на момент релізу v1.0.2.
+
+| Учасник | Роль |
+| --- | --- |
+| Владислав Майданюк | PM/PO |
+| Євгеній Цасюк | BA |
+| Артем Сириця | UX/UI |
+| Роман Кордибан | Tech Lead, Scrum Master |
+| Микита Павлюк | Frontend |
+| Богдан Луханін | Backend |
+| Влад Курашев | Backend |
+| Артем Приутеса | QA |
